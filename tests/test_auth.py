@@ -136,6 +136,20 @@ def test_profile_update(client, auth_headers):
     assert client.patch("/api/v1/users/me", headers=auth_headers, json={"role": "admin"}).status_code == 422
 
 
+def test_profile_screen_edits(client, auth_headers):
+    """What the Profile screen sends: name/phone edits, clearing crops, and bad input."""
+    url = "/api/v1/users/me"
+    r = client.patch(url, headers=auth_headers, json={"username": "Ram Kumar", "phoneNumber": "+91 9123456789"})
+    assert r.status_code == 200
+    assert r.json()["username"] == "Ram Kumar" and r.json()["phoneNumber"] == "+91 9123456789"
+    client.patch(url, headers=auth_headers, json={"preferredCrops": ["Rice", "Rice", "My Local Millet"]})
+    assert client.get(url, headers=auth_headers).json()["preferredCrops"] == ["Rice", "My Local Millet"]
+    assert client.patch(url, headers=auth_headers, json={"preferredCrops": []}).json()["preferredCrops"] == []
+    for bad in ({"phoneNumber": "12345"}, {"farmId": "bad id"}, {"username": "x"}, {"email": "new@example.com"},
+                {"preferredCrops": ["<script>"]}):
+        assert client.patch(url, headers=auth_headers, json=bad).status_code == 422, bad
+
+
 def test_admin_rbac(client):
     farmer, farmer_id = make_user(client, "farmer@example.com")
     admin, _ = make_user(client, "admin@example.com", admin=True)
