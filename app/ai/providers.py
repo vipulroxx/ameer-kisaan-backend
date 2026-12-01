@@ -31,11 +31,24 @@ class ProviderRateLimited(ProviderUnavailable):
         self.retry_after = retry_after
 
 
+class ToolsUnsupported(ProviderUnavailable):
+    """The model or provider rejected tool calling; the caller falls back to plain RAG."""
+
+
 class LLM(ABC):
     name: str
 
     @abstractmethod
     def chat(self, system: str, user: str) -> str: ...
+
+    def chat_messages(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
+        """One chat turn over a message list. Returns {"content": str|None, "tool_calls": [...]}.
+        Providers without tool support raise ToolsUnsupported when tools are given."""
+        if tools:
+            raise ToolsUnsupported(f"{self.name} has no tool calling here")
+        system = "\n".join(m["content"] for m in messages if m["role"] == "system")
+        user = "\n\n".join(m["content"] or "" for m in messages if m["role"] != "system")
+        return {"content": self.chat(system, user), "tool_calls": []}
 
 
 class Embedder(ABC):
@@ -181,6 +194,37 @@ class OpenAILLM(LLM):
         record_tokens("chat", used)
         return answer
 
+    def chat_messages(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
+        reserve("chat", self.s.ai_daily_chat_requests, self.s.ai_daily_chat_tokens)
+        payload: dict = {"messages": messages, "temperature": 0.2}
+        if tools:
+            payload.update(tools=tools, tool_choice="auto")
+        if self.azure:
+            url = (f"{self.s.azure_openai_endpoint.rstrip('/')}/openai/deployments/"
+                   f"{self.s.azure_openai_chat_deployment}/chat/completions?api-version={self.s.azure_openai_api_version}")
+            headers = {"api-key": self.s.azure_openai_api_key}
+        else:
+            url, headers = f"{self.s.openai_base_url}/chat/completions", {"Authorization": f"Bearer {self.s.openai_api_key}"}
+            payload["model"] = self.s.openai_model
+        try:
+            r = httpx.post(url, json=payload, headers=headers, timeout=self.s.llm_timeout_seconds)
+        except httpx.HTTPError as exc:
+            raise ProviderUnavailable(f"AI provider request failed: {type(exc).__name__}") from exc
+        if r.status_code == 429:
+            raise ProviderRateLimited("AI provider rate limit reached", _retry_after(r))
+        if r.status_code == 400 and tools:
+            # e.g. "tool_use_failed" or a model without function calling
+            raise ToolsUnsupported("provider rejected the tool call request")
+        if r.status_code >= 400:
+            raise ProviderUnavailable(f"AI provider returned {r.status_code}")
+        data = r.json()
+        msg = data["choices"][0]["message"]
+        text = sum(len(m.get("content") or "") for m in messages)
+        record_tokens("chat", (data.get("usage") or {}).get("total_tokens") or text // 3)
+        calls = [{"id": c.get("id") or f"call_{i}", "name": c["function"]["name"],
+                  "arguments": c["function"].get("arguments") or "{}"} for i, c in enumerate(msg.get("tool_calls") or [])]
+        return {"content": msg.get("content"), "tool_calls": calls}
+
 
 class OpenAIEmbedder(Embedder):
     name = "openai"
@@ -232,11 +276,32 @@ class FakeEmbedder(Embedder):
 
 
 class FakeLLM(LLM):
+    """Deterministic stand-in. As an agent it asks for the weather when the question mentions it,
+    searches the web when the guides had nothing, then answers from source [1]."""
     name = "fake"
 
     def chat(self, system: str, user: str) -> str:
         first = re.search(r"<source id=\"1\"[^>]*>\s*(.+?)\s*</source>", user, re.S)
         return f"Based on the guides [1]: {first.group(1)[:200]}" if first else "I don't know based on the available guides."
+
+    def chat_messages(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
+        import json
+        convo = "\n".join(m.get("content") or "" for m in messages if m["role"] != "system")
+        used_tools = any(m["role"] == "tool" for m in messages)
+        if tools and not used_tools:
+            question = re.search(r"<question>\s*(.+?)\s*</question>", convo, re.S)
+            q = question.group(1) if question else convo[-200:]
+            district = re.search(r"weather.*?\bin ([A-Z][a-z]+)", q)
+            if district:
+                return {"content": None, "tool_calls": [
+                    {"id": "c1", "name": "get_weather", "arguments": json.dumps({"district": district.group(1)})}]}
+            if "<source" not in convo:
+                return {"content": None, "tool_calls": [
+                    {"id": "c1", "name": "search_web", "arguments": json.dumps({"query": q[:80]})}]}
+        first = re.search(r"<source id=\"(\d+)\"[^>]*>\s*(.+?)\s*</source>", convo, re.S)
+        content = (f"Based on the sources [{first.group(1)}]: {first.group(2)[:200]}" if first
+                   else "I don't know based on the available guides.")
+        return {"content": content, "tool_calls": []}
 
 
 @lru_cache

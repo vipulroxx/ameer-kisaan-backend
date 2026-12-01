@@ -2,7 +2,7 @@ import io
 
 from PIL import Image
 
-from app.ai import guardrails, rag
+from app.ai import agent, guardrails, rag
 from tests.conftest import make_user
 
 
@@ -42,16 +42,16 @@ def test_ask_blocks_prompt_injection(client):
 
 def test_pii_redacted_before_llm_and_in_history(client, monkeypatch):
     seen = {}
-    real = rag.get_llm
+    real = agent.get_llm
 
     class Spy:
         name = "spy"
 
-        def chat(self, system, user):
-            seen["prompt"] = user
-            return real().chat(system, user)
+        def chat_messages(self, messages, tools=None):
+            seen["prompt"] = str(messages)
+            return real().chat_messages(messages, tools)
 
-    monkeypatch.setattr(rag, "get_llm", lambda: Spy())
+    monkeypatch.setattr(agent, "get_llm", lambda: Spy())
     h, _ = make_user(client, "alice@example.com")
     q = "My number is 9876543210 and aadhaar 2345 6789 0172, how do I water rice?"
     assert client.post("/api/v1/assistant/ask", headers=h, json={"question": q}).status_code == 200
@@ -59,17 +59,16 @@ def test_pii_redacted_before_llm_and_in_history(client, monkeypatch):
     assert "9876543210" not in str(client.get("/api/v1/assistant/history", headers=h).json())
 
 
-def test_ungrounded_question_does_not_call_llm(client, monkeypatch):
+def test_ungrounded_question_gets_no_invented_answer(client, monkeypatch):
+    """Nothing in the guides and nothing on the web: the farmer is sent to the KVK, the model's own text is never used."""
     from app.core.config import get_settings
     monkeypatch.setattr(get_settings(), "rag_max_distance", 0.0)
-
-    def boom():
-        raise AssertionError("LLM must not be called without context")
-
-    monkeypatch.setattr(rag, "get_llm", boom)
+    monkeypatch.setattr(agent.tools, "search_web", lambda q, lang="en": [])
     h, _ = make_user(client, "alice@example.com")
     r = client.post("/api/v1/assistant/ask", headers=h, json={"question": "Who won the cricket match?", "language": "hi"})
     assert r.status_code == 200 and not r.json()["grounded"]
+    assert r.json()["answer"] == agent.NOT_FOUND["hi"]
+    assert [s["tool"] for s in r.json()["steps"]] == ["guides", "web"]
 
 
 def test_assistant_requires_auth(client):
