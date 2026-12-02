@@ -23,7 +23,8 @@ MAX_ITEMS = 500
 
 def _out(item: dict) -> InventoryOut:
     return InventoryOut(
-        id=item["item_id"], product_name=item["product_name"], variety=item["variety"],
+        id=item["item_id"], product_name=item["product_name"], category=item.get("category", "produce"),
+        unit=item.get("unit", "kg"), variety=item["variety"],
         quantity=float(item["quantity"]), price=float(item["price"]), harvest_date=item.get("harvest_date"),
         quality_grade=item.get("quality_grade", ""), packaging_type=item.get("packaging_type", ""),
         updated_at=item["updated_at"],
@@ -33,7 +34,8 @@ def _out(item: dict) -> InventoryOut:
 def _to_item(owner: str, item_id: str, body: InventoryIn) -> dict:
     d = body.model_dump()
     return {
-        "owner_id": owner, "item_id": item_id, "product_name": d["product_name"], "variety": d["variety"],
+        "owner_id": owner, "item_id": item_id, "product_name": d["product_name"], "category": d["category"],
+        "unit": d["unit"], "variety": d["variety"],
         "quantity": Decimal(str(d["quantity"])), "price": Decimal(str(d["price"])),
         "harvest_date": d["harvest_date"].isoformat() if d["harvest_date"] else None,
         "quality_grade": d["quality_grade"], "packaging_type": d["packaging_type"],

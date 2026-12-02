@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
-from app.api import ai, auth, forum, inventory, photos, reports
+from app.api import ai, auth, crops, forum, inventory, photos, reports
 from app.core.config import get_settings
 from app.core.middleware import SecurityHeadersMiddleware, configure_logging
 from app.db import dynamo
@@ -79,7 +79,7 @@ def create_app() -> FastAPI:
         except Exception:
             return JSONResponse({"status": "unavailable"}, status_code=503)
 
-    for r in (auth.router, inventory.router, forum.router, reports.router, ai.router, photos.router):
+    for r in (auth.router, inventory.router, forum.router, reports.router, crops.router, ai.router, photos.router):
         app.include_router(r, prefix=s.api_prefix)
     if s.static_dir:
         _mount_web_app(app, Path(s.static_dir), s.api_prefix)

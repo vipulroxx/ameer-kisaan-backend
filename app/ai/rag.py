@@ -36,8 +36,16 @@ CROP_ALIASES = {
     "kapas": "cotton", "sarson": "mustard", "pyaz": "onion", "onions": "onion", "masoor": "lentil",
     "lentils": "lentil", "chana": "chickpea", "chickpeas": "chickpea", "mirch": "chili", "chilli": "chili",
     "haldi": "turmeric", "kela": "banana", "bananas": "banana", "aam": "mango", "mangoes": "mango",
-    "jowar": "sorghum", "jau": "barley",
+    "jowar": "sorghum", "jau": "barley", "arhar": "pigeon pea", "tur": "pigeon pea", "urad": "black gram",
+    "madua": "finger millet", "ragi": "finger millet", "moongfali": "groundnut",
+    # Devanagari
+    "गेहूं": "wheat", "गेहूँ": "wheat", "धान": "rice", "चावल": "rice", "मक्का": "maize", "आलू": "potato",
+    "टमाटर": "tomato", "कपास": "cotton", "सरसों": "mustard", "प्याज": "onion", "प्याज़": "onion", "मसूर": "lentil",
+    "चना": "chickpea", "मिर्च": "chili", "हल्दी": "turmeric", "केला": "banana", "आम": "mango", "ज्वार": "sorghum",
+    "जौ": "barley", "मड़ुआ": "finger millet", "रागी": "finger millet", "अरहर": "pigeon pea", "उड़द": "black gram",
+    "मूँगफली": "groundnut", "मूंगफली": "groundnut",
 }
+WORD = re.compile(r"[A-Za-z]+|[\u0900-\u097F]+")
 
 SYSTEM_PROMPT = """You are Kisaan Sahayak, the farming assistant inside the Ameer Kisaan app for farmers in Jharkhand, India.
 Rules:
@@ -216,7 +224,7 @@ class KnowledgeBase:
         raise AssertionError("unreachable")
 
     def crops_in(self, question: str) -> list[str]:
-        words = {_singular(w) for w in re.findall(r"[A-Za-z]+", question)}
+        words = {_singular(w) for w in WORD.findall(question)}
         return sorted(words & self.known_crops)
 
     def search(self, question: str, k: int) -> list[Retrieved]:
@@ -228,8 +236,9 @@ class KnowledgeBase:
         "soil" passage outrank the wheat guide for "what soil does wheat need".
         """
         index = self.ensure_index()
-        qvec = self.embedder.embed([question])[0]
         crops = set(self.crops_in(question))
+        # Name the crops in English too, so a Hindi question ("गेहूँ ...") also matches the English guides.
+        qvec = self.embedder.embed([f"{question} {' '.join(sorted(crops))}".strip()])[0]
         if not crops:
             return index.query(qvec, k)
         specific = index.query(qvec, k, lambda c: bool(crops & set(c.crops)))

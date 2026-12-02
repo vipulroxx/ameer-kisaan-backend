@@ -80,10 +80,48 @@ def test_defaults_stay_below_the_free_plans(cloud):
 
 
 def test_assistant_explains_the_daily_free_limit(client, auth_headers, monkeypatch):  # noqa: F811
-    from app.ai import rag
+    from app.ai import agent
 
     def exhausted(*a, **k):
         raise providers.DailyBudgetExhausted("used up")
-    monkeypatch.setattr(rag, "answer", exhausted)
+    monkeypatch.setattr(agent, "answer", exhausted)
     r = client.post("/api/v1/assistant/ask", headers=auth_headers, json={"question": "How to grow rice?"})
     assert r.status_code == 503 and "free today" in r.json()["detail"]
+
+
+def test_agent_tool_rounds_count_against_the_same_ceiling(monkeypatch):
+    """Every agent round (tool call or answer) is one request under the daily cap."""
+    import httpx
+    s = get_settings()
+    monkeypatch.setattr(s, "openai_api_key", "k")
+    monkeypatch.setattr(s, "ai_daily_chat_requests", 2)
+    sent = []
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        sent.append(json)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok [1]"}}], "usage": {"total_tokens": 10}},
+                              request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(providers.httpx, "post", fake_post)
+    llm = providers.OpenAILLM(s)
+    llm.chat_messages([{"role": "user", "content": "q"}], [{"type": "function", "function": {"name": "t"}}])
+    llm.chat_messages([{"role": "user", "content": "q"}])
+    with pytest.raises(providers.DailyBudgetExhausted):
+        llm.chat_messages([{"role": "user", "content": "q"}])
+    assert len(sent) == 2 and sent[0]["tool_choice"] == "auto" and "tools" not in sent[1]
+
+
+def test_rejected_tool_calls_fall_back_instead_of_failing(monkeypatch):
+    import httpx
+    s = get_settings()
+    monkeypatch.setattr(s, "openai_api_key", "k")
+    monkeypatch.setattr(providers.httpx, "post", lambda url, **k: httpx.Response(
+        400, json={"error": {"code": "tool_use_failed"}}, request=httpx.Request("POST", url)))
+    with pytest.raises(providers.ToolsUnsupported):
+        providers.OpenAILLM(s).chat_messages([{"role": "user", "content": "q"}], [{"type": "function"}])
+
+
+def test_web_search_cap_stays_inside_the_free_plan():
+    s = get_settings()
+    assert s.web_search_api_key is None  # off unless the owner adds a free key
+    assert 0 < s.ai_daily_web_requests * 31 <= 1000  # Tavily free plan: 1,000 searches/month

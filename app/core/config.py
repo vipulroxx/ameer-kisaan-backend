@@ -94,6 +94,14 @@ class Settings(BaseSettings):
     ai_daily_chat_tokens: int = 180_000
     ai_daily_embed_requests: int = 900
 
+    # Kisaan AI agent tools (app/ai/tools.py). Wikipedia and Open-Meteo are free and need no key.
+    # WEB_SEARCH_API_KEY optionally adds Tavily's free plan (1,000 searches/month, no card);
+    # the daily cap keeps it well inside that allowance.
+    ai_web_tools: bool = True
+    web_search_api_key: str | None = None
+    ai_daily_web_requests: int = 30
+    agent_max_steps: int = 3
+
     knowledge_dir: str = "knowledge"
     index_cache_dir: str = "/tmp/ameer-kisaan-index"  # noqa: S108 - private per-container disk, rebuilt on start
     rag_top_k: int = 4

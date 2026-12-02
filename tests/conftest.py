@@ -15,6 +15,7 @@ os.environ.update({
     "AWS_DEFAULT_REGION": "ap-south-1",
     "KNOWLEDGE_DIR": os.path.join(os.path.dirname(__file__), "..", "knowledge"),
     "VISION_MODEL_PATH": "/nonexistent/model.tflite",
+    "AI_WEB_TOOLS": "false",  # no network in tests; agent tests patch the tools instead
 })
 # Set TEST_DATABASE_URL (a throwaway Postgres) to run the whole suite against the
 # Postgres table backend (app/db/pgtable.py) instead of moto's DynamoDB.
@@ -53,7 +54,7 @@ def client():
 
 VALID = {
     "username": "Ramesh Kumar", "email": "ramesh@example.com", "phoneNumber": "9876543210",
-    "password": "Kheti2024Ranchi", "aadharId": "2345-6789-0172", "panCardNumber": "BQRPK4821F",
+    "password": "Kheti2024Ranchi", "aadharId": "2345-6789-0182", "panCardNumber": "BQRPK4821F",
     "farmId": "FARM239655", "preferredCrops": ["Rice", "Maize"], "userType": "Farmer",
 }
 

@@ -2,9 +2,10 @@
 
 These are cheap, deterministic first-line defences. The main protection
 against prompt injection is structural: the model only receives the farmer's
-question plus retrieved passages from our own knowledge base, has no tools
-and no access to user data, so a successful injection can at worst produce a
-bad answer, never leak or change data.
+question (PII removed) plus passages from our own guides and from read-only
+public tools (app/ai/tools.py: fixed hosts, model picks search words, never
+URLs). It has no access to user data and no tool that writes anything, so a
+successful injection can at worst produce a bad answer, never leak or change data.
 """
 import re
 
@@ -69,7 +70,11 @@ def strip_prompt_echo(answer: str, language: str = "en") -> str:
     return answer if len(answer) >= 20 else UNCLEAR_ANSWER.get(language, UNCLEAR_ANSWER["en"])
 
 
+_THINK = re.compile(r"<think>.*?(</think>|$)", re.S | re.I)
+
+
 def check_output(answer: str, language: str = "en") -> str:
+    answer = _THINK.sub("", answer or "")  # reasoning models may include their scratchpad
     answer = strip_prompt_echo(answer, language)
     answer, _ = redact_pii(answer)
     return answer.strip()[:4000]

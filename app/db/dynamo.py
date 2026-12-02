@@ -32,6 +32,8 @@ TABLES: dict[str, dict] = {
         "attrs": {"owner_id": "S", "report_id": "S", "status": "S", "created_at": "S"},
         "gsis": [{"name": "status-index", "keys": [("status", "HASH"), ("created_at", "RANGE")]}],
     },
+    # One item per crop season: stages, photo keys and the officer report it was sent as.
+    "crops": {"keys": [("owner_id", "HASH"), ("cycle_id", "RANGE")], "attrs": {"owner_id": "S", "cycle_id": "S"}},
     # Append-only. In AWS the app's IAM role may only PutItem/Query here.
     "audit": {"keys": [("day", "HASH"), ("event_id", "RANGE")], "attrs": {"day": "S", "event_id": "S"}},
     "chat": {"keys": [("user_id", "HASH"), ("message_id", "RANGE")],

@@ -2,9 +2,9 @@ import time
 import uuid
 
 from boto3.dynamodb.conditions import Key
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Response, UploadFile
 
-from app.ai import guardrails, rag, vision
+from app.ai import agent, guardrails, vision
 from app.ai.providers import DailyBudgetExhausted, ProviderUnavailable
 from app.api.reports import read_limited
 from app.core import audit
@@ -12,6 +12,7 @@ from app.core.deps import CurrentUser, get_current_user, rate_limit
 from app.db import storage
 from app.db.dynamo import table
 from app.schemas import AskRequest, AskResponse, Prediction, VisionResponse
+from app.services import users
 
 router = APIRouter(tags=["ai"])
 HISTORY_DAYS = 90
@@ -23,15 +24,18 @@ def _save_history(user_id: str, question: str, result: dict) -> None:
     table("chat").put_item(Item={
         "user_id": user_id, "message_id": f"{int(now * 1000):015d}#{uuid.uuid4().hex[:8]}",
         "question": redacted_q, "answer": result["answer"], "grounded": result["grounded"],
-        "sources": [s["title"] for s in result["sources"]], "expires_at": int(now) + HISTORY_DAYS * 86400,
+        "sources": [{"title": s["title"], "url": s.get("url"), "kind": s.get("kind", "guide")} for s in result["sources"]],
+        "steps": result.get("steps", []), "expires_at": int(now) + HISTORY_DAYS * 86400,
     })
 
 
 @router.post("/assistant/ask", response_model=AskResponse,
              dependencies=[Depends(rate_limit("assistant", 20, 60))])
 def ask(body: AskRequest, bg: BackgroundTasks, user: CurrentUser = Depends(get_current_user)):
+    profile = users.get_user(user.id) or {}
+    farmer = {"crops": profile.get("preferred_crops", []), "district": body.district}
     try:
-        result = rag.answer(body.question, body.language)
+        result = agent.answer(body.question, body.language, farmer)
     except guardrails.GuardrailViolation as exc:
         bg.add_task(audit.record, "assistant.blocked", user.id, outcome="blocked")
         raise HTTPException(400, str(exc))
@@ -49,8 +53,26 @@ def ask(body: AskRequest, bg: BackgroundTasks, user: CurrentUser = Depends(get_c
 def history(limit: int = 20, user: CurrentUser = Depends(get_current_user)):
     resp = table("chat").query(KeyConditionExpression=Key("user_id").eq(user.id), ScanIndexForward=False,
                                Limit=min(max(limit, 1), 50))
+    def source(x):  # older history rows stored titles only
+        return x if isinstance(x, dict) else {"title": x, "url": None, "kind": "guide"}
     return {"items": [{"question": i["question"], "answer": i["answer"], "grounded": i["grounded"],
-                       "sources": i.get("sources", [])} for i in resp.get("Items", [])]}
+                       "sources": [source(x) for x in i.get("sources", [])], "steps": i.get("steps", [])}
+                      for i in resp.get("Items", [])]}
+
+
+@router.delete("/assistant/history", status_code=204)
+def clear_history(user: CurrentUser = Depends(get_current_user)):
+    """Start a new conversation: deletes this farmer's saved questions and answers."""
+    t = table("chat")
+    kwargs = {"KeyConditionExpression": Key("user_id").eq(user.id)}
+    while True:
+        resp = t.query(**kwargs)
+        for i in resp.get("Items", []):
+            t.delete_item(Key={"user_id": user.id, "message_id": i["message_id"]})
+        if "LastEvaluatedKey" not in resp:
+            break
+        kwargs["ExclusiveStartKey"] = resp["LastEvaluatedKey"]
+    return Response(status_code=204)
 
 
 @router.post("/vision/identify-crop", response_model=VisionResponse,
