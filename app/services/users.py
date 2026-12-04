@@ -1,4 +1,5 @@
 """User accounts, login lockout and refresh-token sessions."""
+import contextlib
 import time
 import uuid
 from datetime import datetime, timezone
@@ -273,10 +274,8 @@ def _erase_partition(name: str, owner_attr: str, sort_attr: str, owner: str) -> 
         page = t.query(**kwargs)
         for item in page.get("Items", []):
             for key in _photo_keys(item):
-                try:
+                with contextlib.suppress(Exception):  # a missing photo must not stop the erasure
                     storage.delete_object(key)
-                except Exception:  # a missing photo must not stop the erasure
-                    pass
             t.delete_item(Key={owner_attr: owner, sort_attr: item[sort_attr]})
         if "LastEvaluatedKey" not in page:
             return
