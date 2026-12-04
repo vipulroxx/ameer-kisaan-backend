@@ -193,3 +193,22 @@ def test_place_and_weather_detection():
     assert tools.find_place("how to grow rice") is None
     assert tools.is_weather_question("कल बारिश होगी?") and tools.is_weather_question("weather in bangalore")
     assert not tools.is_weather_question("धान में बुवाई कब करें?")
+
+
+def test_answers_from_the_web_when_guide_search_is_rate_limited(client, monkeypatch):
+    """Gemini embeddings answered 429 while the index was rebuilding after a deploy."""
+    from app.ai import rag
+    from app.ai.providers import ProviderRateLimited
+
+    class BusyKB:
+        def search(self, q, k):
+            raise ProviderRateLimited("429", 59)
+
+    monkeypatch.setattr(rag, "get_kb", lambda: BusyKB())
+    monkeypatch.setattr(tools, "search_web", lambda q, lang="en": [
+        {"title": "धान", "text": "धान की बुवाई जून-जुलाई में होती है।", "kind": "web", "document": "wikipedia",
+         "url": "https://hi.wikipedia.org/wiki/धान"}])
+    h, _ = make_user(client, "asha@example.com")
+    r = client.post(ASK, headers=h, json={"question": "धान में बुवाई कब करें?", "language": "hi"})
+    assert r.status_code == 200 and r.json()["grounded"]
+    assert [s["tool"] for s in r.json()["steps"]] == ["guides", "web"]
