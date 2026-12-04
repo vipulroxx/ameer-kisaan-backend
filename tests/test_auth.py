@@ -18,17 +18,13 @@ def test_register_hashes_password_and_encrypts_identifiers(client):
     r = register(client)
     assert r.status_code == 201, r.text
     body = r.json()
-    assert body["aadharId"] == "XXXX-XXXX-0182"
-    assert body["panCardNumber"] == "BQXXXXXX1F"
+    assert "aadharId" not in body and "panCardNumber" not in body
     assert "password" not in body and "passwordHash" not in body
 
     stored = table("users").get_item(Key={"pk": f"USER#{body['id']}"})["Item"]
     assert stored["password_hash"].startswith("$argon2id$")
     assert VALID["password"] not in str(stored)
-    assert "2345-6789-0182" not in str(stored) and "BQRPK4821F" not in str(stored)
-
-    from app.core.security import get_cipher
-    assert get_cipher().decrypt(stored["aadhar_enc"], f"aadhaar:{body['id']}") == "2345-6789-0182"
+    assert not any(k.startswith(("aadhar", "pan_")) for k in stored)  # identity numbers are never stored
 
 
 def test_register_rejects_role_escalation_and_duplicates(client):
@@ -46,7 +42,7 @@ def test_weak_password_rejected(client):
 
 
 def test_validation_errors_do_not_echo_values(client):
-    r = register(client, password="x", aadharId="not-an-aadhaar")
+    r = register(client, password="x")
     assert r.status_code == 422
     assert "not-an-aadhaar" not in r.text
 

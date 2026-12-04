@@ -145,9 +145,9 @@ def test_crop_calendar_doc_is_in_sync():
 
 def test_identity_formats(client):
     from tests.conftest import register
-    assert register(client, aadharId="2345-6789-0172").status_code == 422  # bad Verhoeff check digit
-    assert register(client, aadharId="1234-5678-9012").status_code == 422  # cannot start with 0/1
-    assert register(client, panCardNumber="BQRXK4821F").status_code == 422  # X is not a PAN holder type
+    # Retired identity fields are ignored rather than rejected, so old app builds still register.
+    assert register(client, aadharId="2345-6789-0172").status_code == 201
+    assert register(client, panCardNumber="BQRXK4821F", email="old-build@example.com").status_code == 201
     assert register(client, farmId="12345678901", email="farmerid@example.com").status_code == 201  # AgriStack
 
 
