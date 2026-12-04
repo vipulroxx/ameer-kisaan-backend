@@ -86,7 +86,13 @@ class _Run:
 
     def guides(self, query: str) -> list[dict]:
         s = get_settings()
-        hits = [h for h in rag.get_kb().search(query, s.rag_top_k) if h.distance <= s.rag_max_distance]
+        try:
+            hits = [h for h in rag.get_kb().search(query, s.rag_top_k) if h.distance <= s.rag_max_distance]
+        except ProviderUnavailable as exc:
+            # Embeddings busy (free per-minute limit) or out for today: answer from the web and
+            # weather tools instead of failing the whole question.
+            log.warning("guide search unavailable (%s); continuing with the other tools", type(exc).__name__)
+            return []
         return [{"title": h.title, "text": h.chunk_text, "document": h.doc, "kind": "guide",
                  "score": round(1 - h.distance, 3)} for h in hits]
 
