@@ -99,6 +99,10 @@ class RegisterRequest(ApiModel):
     _aadhaar = field_validator("aadhar_id")(lambda cls, v: _aadhaar_check(v))
 
 
+class AccountDelete(ApiModel):
+    password: str = Field(min_length=1, max_length=128)
+
+
 class LoginRequest(ApiModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)

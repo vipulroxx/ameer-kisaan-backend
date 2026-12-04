@@ -3,11 +3,12 @@ import time
 import uuid
 from datetime import datetime, timezone
 
-from boto3.dynamodb.conditions import Attr
+from boto3.dynamodb.conditions import Attr, Key
 from botocore.exceptions import ClientError
 
 from app.core import security
 from app.core.config import get_settings
+from app.db import storage
 from app.db.dynamo import dynamodb, table
 
 
@@ -256,3 +257,53 @@ def end_session(token: str) -> str | None:
         revoke_family(rec["family"])
         return rec["user_id"]
     return None
+
+
+# --- Account deletion ---------------------------------------------------------
+
+# Per-farmer tables: (table, owner attribute, sort attribute).
+_OWNED_TABLES = [("inventory", "owner_id", "item_id"), ("crops", "owner_id", "cycle_id"),
+                 ("reports", "owner_id", "report_id"), ("chat", "user_id", "message_id")]
+
+
+def _photo_keys(item: dict) -> set[str]:
+    keys = set(item.get("photo_keys") or []) | set(item.get("report_photo_keys") or [])
+    if item.get("photo_key"):
+        keys.add(item["photo_key"])
+    keys |= {s["photo_key"] for s in item.get("stages") or [] if s.get("photo_key")}
+    return keys
+
+
+def _erase_partition(name: str, owner_attr: str, sort_attr: str, owner: str) -> None:
+    t = table(name)
+    kwargs = {"KeyConditionExpression": Key(owner_attr).eq(owner)}
+    while True:
+        page = t.query(**kwargs)
+        for item in page.get("Items", []):
+            for key in _photo_keys(item):
+                try:
+                    storage.delete_object(key)
+                except Exception:  # a missing photo must not stop the erasure
+                    pass
+            t.delete_item(Key={owner_attr: owner, sort_attr: item[sort_attr]})
+        if "LastEvaluatedKey" not in page:
+            return
+        kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+
+def delete_account(user_id: str) -> None:
+    """Erase a farmer's account and the data keyed to it.
+
+    Sessions are cut off first so nothing can act while data is removed. The account record is removed
+    last, so a failure part-way can be retried. Forum posts stay (they show as "Former member", as
+    they already do for removed accounts). Audit entries are kept for security review.
+    """
+    user = get_user(user_id)
+    if not user:
+        return
+    set_sessions_cutoff(user_id)
+    for name, owner_attr, sort_attr in _OWNED_TABLES:
+        _erase_partition(name, owner_attr, sort_attr, user_id)
+    table("users").delete_item(Key={"pk": f"EMAIL#{normalize_email(user['email'])}"})
+    table("users").delete_item(Key={"pk": f"USER#{user_id}"})
+
