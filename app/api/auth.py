@@ -10,6 +10,7 @@ from app.core.deps import CurrentUser, get_current_user, rate_limit, require_adm
 from app.core.middleware import client_ip
 from app.db.dynamo import table
 from app.schemas import (
+    AccountDelete,
     AdminUserUpdate,
     LoginRequest,
     PasswordChange,
@@ -122,6 +123,21 @@ def update_me(body: ProfileUpdate, request: Request, bg: BackgroundTasks,
     bg.add_task(audit.record, "user.update_profile", user.id, ip=client_ip(request),
                 detail={"fields": ",".join(body.model_dump(exclude_unset=True))})
     return UserOut(**users.to_public(updated))
+
+
+@router.post("/users/me/delete", status_code=204,
+             dependencies=[Depends(rate_limit("password", 5, 600))])
+def delete_me(body: AccountDelete, request: Request, response: Response, bg: BackgroundTasks,
+              user: CurrentUser = Depends(get_current_user)):
+    """Erase the account and its data. Needs the password, so a stolen session cannot do it alone."""
+    record = users.get_user(user.id)
+    if not record or not security.verify_password(body.password, record["password_hash"]):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Password is incorrect.")
+    bg.add_task(audit.record, "user.delete_account", user.id, ip=client_ip(request))
+    users.delete_account(user.id)
+    _clear_refresh_cookie(response)
+    response.status_code = 204
+    return response
 
 
 @router.post("/users/me/password", response_model=TokenResponse,

@@ -74,6 +74,10 @@ class RegisterRequest(ApiModel):
         return data
 
 
+class AccountDelete(ApiModel):
+    password: str = Field(min_length=1, max_length=128)
+
+
 class LoginRequest(ApiModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)
