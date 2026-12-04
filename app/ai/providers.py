@@ -194,6 +194,12 @@ class OpenAILLM(LLM):
         record_tokens("chat", used)
         return answer
 
+    def _send(self, url: str, payload: dict, headers: dict) -> httpx.Response:
+        try:
+            return httpx.post(url, json=payload, headers=headers, timeout=self.s.llm_timeout_seconds)
+        except httpx.HTTPError as exc:
+            raise ProviderUnavailable(f"AI provider request failed: {type(exc).__name__}") from exc
+
     def chat_messages(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
         reserve("chat", self.s.ai_daily_chat_requests, self.s.ai_daily_chat_tokens)
         payload: dict = {"messages": messages, "temperature": 0.2}
@@ -206,12 +212,20 @@ class OpenAILLM(LLM):
         else:
             url, headers = f"{self.s.openai_base_url}/chat/completions", {"Authorization": f"Bearer {self.s.openai_api_key}"}
             payload["model"] = self.s.openai_model
-        try:
-            r = httpx.post(url, json=payload, headers=headers, timeout=self.s.llm_timeout_seconds)
-        except httpx.HTTPError as exc:
-            raise ProviderUnavailable(f"AI provider request failed: {type(exc).__name__}") from exc
+            # Groq refuses tool calls from reasoning models unless this is "parsed" or "hidden".
+            fmt = self.s.llm_reasoning_format or ("hidden" if "api.groq.com" in self.s.openai_base_url else None)
+            if fmt and fmt != "none":
+                payload["reasoning_format"] = fmt
+        r = self._send(url, payload, headers)
+        if r.status_code == 400 and "reasoning_format" in payload and "reasoning" in r.text.lower():
+            # This model does not take the parameter: retry once without it.
+            payload.pop("reasoning_format")
+            r = self._send(url, payload, headers)
         if r.status_code == 429:
             raise ProviderRateLimited("AI provider rate limit reached", _retry_after(r))
+        if r.status_code >= 400:
+            # Provider error text helps diagnose from the logs; it never contains our key.
+            log.warning("AI provider returned %s: %s", r.status_code, r.text[:300].replace("\n", " "))
         if r.status_code == 400 and tools:
             # e.g. "tool_use_failed" or a model without function calling
             raise ToolsUnsupported("provider rejected the tool call request")

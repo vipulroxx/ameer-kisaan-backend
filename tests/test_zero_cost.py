@@ -125,3 +125,47 @@ def test_web_search_cap_stays_inside_the_free_plan():
     s = get_settings()
     assert s.web_search_api_key is None  # off unless the owner adds a free key
     assert 0 < s.ai_daily_web_requests * 31 <= 1000  # Tavily free plan: 1,000 searches/month
+
+
+def test_groq_reasoning_format_is_sent_and_dropped_if_refused(monkeypatch):
+    """Groq needs reasoning_format=hidden with tools; a model that refuses it is retried once without it."""
+    import httpx
+    s = get_settings()
+    monkeypatch.setattr(s, "openai_api_key", "k")
+    monkeypatch.setattr(s, "llm_reasoning_format", "hidden")
+    sent = []
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        sent.append(dict(json))
+        if "reasoning_format" in json:
+            return httpx.Response(400, json={"error": {"message": "reasoning_format is not supported"}},
+                                  request=httpx.Request("POST", url))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(providers.httpx, "post", fake_post)
+    out = providers.OpenAILLM(s).chat_messages([{"role": "user", "content": "q"}], [{"type": "function"}])
+    assert out["content"] == "ok"
+    assert sent[0]["reasoning_format"] == "hidden" and "reasoning_format" not in sent[1]
+
+
+def test_rate_limit_is_reported_as_busy_not_down(monkeypatch):
+    import httpx
+    s = get_settings()
+    monkeypatch.setattr(s, "openai_api_key", "k")
+    monkeypatch.setattr(providers.httpx, "post", lambda url, **k: httpx.Response(
+        429, headers={"retry-after": "20"}, json={}, request=httpx.Request("POST", url)))
+    with pytest.raises(providers.ProviderRateLimited):
+        providers.OpenAILLM(s).chat_messages([{"role": "user", "content": "q"}], [{"type": "function"}])
+
+
+def test_groq_gets_hidden_reasoning_by_default(monkeypatch):
+    import httpx
+    s = get_settings()
+    monkeypatch.setattr(s, "openai_api_key", "k")
+    monkeypatch.setattr(s, "llm_reasoning_format", None)
+    monkeypatch.setattr(s, "openai_base_url", "https://api.groq.com/openai/v1")
+    sent = []
+    monkeypatch.setattr(providers.httpx, "post", lambda url, json=None, **k: sent.append(json) or httpx.Response(
+        200, json={"choices": [{"message": {"content": "ok"}}]}, request=httpx.Request("POST", url)))
+    providers.OpenAILLM(s).chat_messages([{"role": "user", "content": "q"}], [{"type": "function"}])
+    assert sent[0]["reasoning_format"] == "hidden"

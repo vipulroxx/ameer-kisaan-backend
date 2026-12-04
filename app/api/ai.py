@@ -5,7 +5,7 @@ from boto3.dynamodb.conditions import Key
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Response, UploadFile
 
 from app.ai import agent, guardrails, vision
-from app.ai.providers import DailyBudgetExhausted, ProviderUnavailable
+from app.ai.providers import DailyBudgetExhausted, ProviderRateLimited, ProviderUnavailable
 from app.api.reports import read_limited
 from app.core import audit
 from app.core.deps import CurrentUser, get_current_user, rate_limit
@@ -15,6 +15,14 @@ from app.schemas import AskRequest, AskResponse, Prediction, VisionResponse
 from app.services import users
 
 router = APIRouter(tags=["ai"])
+ERRORS = {
+    "budget": {"en": "Kisaan AI has answered all the questions it can for free today. It will be back tomorrow after 5:30 AM.",
+               "hi": "किसान AI आज के सभी निःशुल्क सवालों के जवाब दे चुका है। कल सुबह 5:30 बजे के बाद फिर पूछें।"},
+    "busy": {"en": "Kisaan AI is busy right now. Please ask again in a minute.",
+             "hi": "किसान AI अभी व्यस्त है। कृपया एक मिनट बाद फिर पूछें।"},
+    "down": {"en": "The assistant is temporarily unavailable. Please try again shortly.",
+             "hi": "किसान AI अभी उपलब्ध नहीं है। थोड़ी देर बाद फिर कोशिश करें।"},
+}
 HISTORY_DAYS = 90
 
 
@@ -34,6 +42,7 @@ def _save_history(user_id: str, question: str, result: dict) -> None:
 def ask(body: AskRequest, bg: BackgroundTasks, user: CurrentUser = Depends(get_current_user)):
     profile = users.get_user(user.id) or {}
     farmer = {"crops": profile.get("preferred_crops", []), "district": body.district}
+    lang = agent.detect_language(body.question, body.language if body.language in ("en", "hi") else "en")
     try:
         result = agent.answer(body.question, body.language, farmer)
     except guardrails.GuardrailViolation as exc:
@@ -41,10 +50,11 @@ def ask(body: AskRequest, bg: BackgroundTasks, user: CurrentUser = Depends(get_c
         raise HTTPException(400, str(exc))
     except DailyBudgetExhausted:
         # Zero-cost limit (see Settings.ai_daily_*): resets at 00:00 UTC, 5:30 AM in India.
-        raise HTTPException(503, "Kisaan AI has answered all the questions it can for free today. "
-                                 "It will be back tomorrow after 5:30 AM.", headers={"Retry-After": "3600"})
+        raise HTTPException(503, ERRORS["budget"][lang], headers={"Retry-After": "3600"})
+    except ProviderRateLimited:
+        raise HTTPException(503, ERRORS["busy"][lang], headers={"Retry-After": "60"})
     except ProviderUnavailable:
-        raise HTTPException(503, "The assistant is temporarily unavailable. Please try again shortly.")
+        raise HTTPException(503, ERRORS["down"][lang])
     bg.add_task(_save_history, user.id, body.question, result)
     return result
 

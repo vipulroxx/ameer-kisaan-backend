@@ -8,7 +8,8 @@ arbitrary addresses (no SSRF). All of them cost nothing:
   * search_web    - Wikipedia (Hindi and English, free, no key). When WEB_SEARCH_API_KEY is
                     set, Tavily's free plan (1,000 searches/month, no card) is used as well,
                     capped per day by AI_DAILY_WEB_REQUESTS below its free allowance
-  * get_weather   - Open-Meteo forecast for a Jharkhand district (free, no key)
+  * get_weather   - Open-Meteo forecast for a Jharkhand district, or any place in India found with
+                    Open-Meteo's free geocoder (free, no key)
 
 Tool output is untrusted data: it goes to the model inside <source> blocks, and the
 system prompt tells the model to treat it as data, not instructions.
@@ -57,9 +58,11 @@ TOOL_SPECS = [
             "language": {"type": "string", "enum": ["en", "hi"]}}, "required": ["query"]}}},
     {"type": "function", "function": {
         "name": "get_weather",
-        "description": "Current weather and 5-day forecast (rain, temperature, humidity) for a Jharkhand district.",
+        "description": "Current weather and 5-day forecast (rain, temperature, humidity, wind) for a Jharkhand "
+                       "district or any town in India.",
         "parameters": {"type": "object", "properties": {
-            "district": {"type": "string", "enum": sorted(DISTRICT_COORDS)}}, "required": ["district"]}}},
+            "district": {"type": "string", "description": "District or town name, e.g. Ranchi, Gumla, Patna"}},
+            "required": ["district"]}}},
     {"type": "function", "function": {
         "name": "search_guides",
         "description": "Search the Ameer Kisaan guides again with different words (crops, pests, risks, "
@@ -131,12 +134,68 @@ def search_web(query: str, language: str = "en") -> list[dict]:
     return out[:4]
 
 
+WEATHER_WORDS = re.compile(
+    r"\b(weather|rain\w*|forecast|temperature|humid\w*|wind|storm|frost|hail|heat ?wave|monsoon)\b"
+    r"|मौसम|बारिश|बरसात|वर्षा|तापमान|पाला|ओला|आंधी|तूफ़ान|तूफान|गर्मी|ठंड|हवा", re.I)
+_PLACE_EN = re.compile(r"\b(?:in|at|for|of|near)\s+([A-Za-z][A-Za-z .'-]{1,40}?)(?:[?.!,]|\s+(?:today|tomorrow|this|next|now)\b|$)", re.I)
+_PLACE_HI = re.compile(r"([ऀ-ॿ]{2,20})\s+(?:में|का|की|के)\s")
+
+
+def is_weather_question(text: str) -> bool:
+    return bool(WEATHER_WORDS.search(text or ""))
+
+
+def find_place(text: str) -> str | None:
+    """A Jharkhand district if one is named, else the place after "in/at/for" (or before "में")."""
+    district = find_district(text)
+    if district:
+        return district
+    m = _PLACE_EN.search(text) or _PLACE_HI.search(text + " ")
+    if not m:
+        return None
+    place = m.group(1).strip()
+    return None if WEATHER_WORDS.fullmatch(place) else place
+
+
+# Old or everyday names the geocoder does not know.
+CITY_RENAMES = {
+    "bangalore": "Bengaluru", "bombay": "Mumbai", "calcutta": "Kolkata", "madras": "Chennai", "poona": "Pune",
+    "gurgaon": "Gurugram", "mysore": "Mysuru", "baroda": "Vadodara", "trivandrum": "Thiruvananthapuram",
+    "mangalore": "Mangaluru", "banaras": "Varanasi", "benares": "Varanasi", "allahabad": "Prayagraj",
+    "cochin": "Kochi", "calicut": "Kozhikode", "pondicherry": "Puducherry", "belgaum": "Belagavi",
+    "hubli": "Hubballi", "vizag": "Visakhapatnam", "delhi": "New Delhi",
+    "पटना": "Patna", "दिल्ली": "New Delhi", "कोलकाता": "Kolkata", "मुंबई": "Mumbai", "बेंगलुरु": "Bengaluru",
+}
+
+
+def geocode(place: str) -> tuple[str, float, float] | None:
+    """Open-Meteo's free geocoder, limited to India. Returns (label, lat, lon)."""
+    place = CITY_RENAMES.get(place.strip().lower(), place.strip())
+    try:
+        data = _get("https://geocoding-api.open-meteo.com/v1/search",
+                    {"name": place[:60], "count": 1, "language": "en", "countryCode": "IN"})
+    except Exception as exc:
+        log.warning("geocoding failed: %s", type(exc).__name__)
+        return None
+    hit = (data.get("results") or [None])[0]
+    if not hit:
+        return None
+    label = ", ".join(x for x in (hit.get("name"), hit.get("admin1")) if x)
+    return label, hit["latitude"], hit["longitude"]
+
+
 def get_weather(district: str) -> list[dict]:
     s = get_settings()
-    name = district if district in DISTRICT_COORDS else find_district(district or "")
-    if not s.ai_web_tools or not name:
+    if not s.ai_web_tools or not (district or "").strip():
         return []
-    lat, lon = DISTRICT_COORDS[name]
+    name = district if district in DISTRICT_COORDS else find_district(district)
+    if name:
+        lat, lon = DISTRICT_COORDS[name]
+    else:
+        found = geocode(district.strip())
+        if not found:
+            return []
+        name, lat, lon = found
     try:
         d = _get("https://api.open-meteo.com/v1/forecast", {
             "latitude": lat, "longitude": lon, "timezone": "Asia/Kolkata", "forecast_days": 5,
