@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 SAFE_TEXT = re.compile(r"^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$")  # no control characters
@@ -26,40 +26,9 @@ JHARKHAND_DISTRICTS = [
     "Sahibganj", "Seraikela Kharsawan", "Simdega", "West Singhbhum",
 ]
 
-# Verhoeff checksum tables (the check digit scheme UIDAI uses for Aadhaar numbers).
-_VD = [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [1, 2, 3, 4, 0, 6, 7, 8, 9, 5], [2, 3, 4, 0, 1, 7, 8, 9, 5, 6],
-       [3, 4, 0, 1, 2, 8, 9, 5, 6, 7], [4, 0, 1, 2, 3, 9, 5, 6, 7, 8], [5, 9, 8, 7, 6, 0, 4, 3, 2, 1],
-       [6, 5, 9, 8, 7, 1, 0, 4, 3, 2], [7, 6, 5, 9, 8, 2, 1, 0, 4, 3], [8, 7, 6, 5, 9, 3, 2, 1, 0, 4],
-       [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]]
-_VP = [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9], [1, 5, 7, 6, 2, 8, 3, 0, 9, 4], [5, 8, 0, 3, 7, 9, 6, 1, 4, 2],
-       [8, 9, 1, 6, 0, 4, 3, 5, 2, 7], [9, 4, 5, 3, 1, 2, 6, 8, 7, 0], [4, 2, 8, 6, 5, 7, 3, 9, 0, 1],
-       [2, 7, 9, 3, 8, 0, 6, 4, 1, 5], [7, 0, 4, 6, 9, 1, 3, 2, 5, 8]]
-
-
-def verhoeff_ok(digits: str) -> bool:
-    c = 0
-    for i, d in enumerate(reversed(digits)):
-        c = _VD[c][_VP[i % 8][int(d)]]
-    return c == 0
-
-
-# A real Aadhaar never starts with 0 or 1 and ends in a Verhoeff check digit.
-AADHAAR_RE = r"^[2-9]\d{3}-\d{4}-\d{4}$"
-# PAN: 3 letters, holder type (P = individual, F = firm, H = HUF, ...), 1 letter, 4 digits, 1 letter.
-PAN_RE = r"^[A-Z]{3}[ABCFGHJLPT][A-Z]\d{4}[A-Z]$"
 # AgriStack Farmer ID (Jharkhand Farmer Registry): 11 digits. Older free-form farm IDs
 # (up to 4 letters + 6-12 digits) are still accepted so existing profiles stay valid.
 FARM_ID_RE = r"^(\d{11}|[A-Z]{0,4}\d{6,12})$"
-
-
-def _aadhaar_check(v: str | None) -> str | None:
-    if v:
-        digits = v.replace("-", "")
-        if re.search(r"(\d)\1{3}", digits):
-            raise ValueError("must not contain 4 repeated digits")
-        if not verhoeff_ok(digits):
-            raise ValueError("is not a valid Aadhaar number (check digit does not match)")
-    return v
 
 
 def _clean(v: str | None) -> str | None:
@@ -82,21 +51,27 @@ def _validate_crops(v: list[str] | None) -> list[str] | None:
 
 # --- Auth -------------------------------------------------------------------
 
+_RETIRED_IDENTITY_KEYS = {"aadhar_id", "aadharId", "pan_card_number", "panCardNumber"}
+
+
 class RegisterRequest(ApiModel):
     username: str = Field(min_length=3, max_length=40, pattern=r"^[\w .'-]+$")
     email: EmailStr
     phone_number: str = Field(pattern=r"^(\+91[- ]?)?[6-9]\d{9}$")
     password: str = Field(min_length=1, max_length=128)
-    # Sensitive identifiers: optional, encrypted at rest, only ever returned masked.
-    aadhar_id: str | None = Field(default=None, pattern=AADHAAR_RE)
-    pan_card_number: str | None = Field(default=None, pattern=PAN_RE)
     farm_id: str | None = Field(default=None, pattern=FARM_ID_RE)
     preferred_crops: list[str] = Field(default_factory=list, max_length=30)
     user_type: Literal["Farmer", "Home Gardener"] = "Farmer"
 
     _crops = field_validator("preferred_crops")(lambda cls, v: _validate_crops(v))
 
-    _aadhaar = field_validator("aadhar_id")(lambda cls, v: _aadhaar_check(v))
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_retired_identity_fields(cls, data):
+        # Aadhaar and PAN are no longer collected. Older cached app builds may still send them: ignore, don't reject.
+        if isinstance(data, dict):
+            return {k: v for k, v in data.items() if k not in _RETIRED_IDENTITY_KEYS}
+        return data
 
 
 class LoginRequest(ApiModel):
@@ -114,8 +89,6 @@ class UserOut(ApiModel):
     role: str
     preferred_crops: list[str] = []
     farm_id: str | None = None
-    aadhar_id: str | None = None        # masked, e.g. XXXX-XXXX-9087
-    pan_card_number: str | None = None  # masked, e.g. ABXXXXXX4F
     created_at: str
     disabled: bool = False
 

@@ -54,7 +54,7 @@ def client():
 
 VALID = {
     "username": "Ramesh Kumar", "email": "ramesh@example.com", "phoneNumber": "9876543210",
-    "password": "Kheti2024Ranchi", "aadharId": "2345-6789-0182", "panCardNumber": "BQRPK4821F",
+    "password": "Kheti2024Ranchi",
     "farmId": "FARM239655", "preferredCrops": ["Rice", "Maize"], "userType": "Farmer",
 }
 

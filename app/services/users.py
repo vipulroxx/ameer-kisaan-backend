@@ -41,7 +41,6 @@ def normalize_email(email: str) -> str:
 
 def create_user(data: dict) -> dict:
     s = get_settings()
-    cipher = security.get_cipher()
     email = normalize_email(data["email"])
     user_id = uuid.uuid4().hex
     item = {
@@ -59,12 +58,6 @@ def create_user(data: dict) -> dict:
         "disabled": False,
         "created_at": _now_iso(),
     }
-    if data.get("aadhar_id"):
-        item["aadhar_enc"] = cipher.encrypt(data["aadhar_id"], f"aadhaar:{user_id}")
-        item["aadhar_masked"] = security.mask_aadhaar(data["aadhar_id"])
-    if data.get("pan_card_number"):
-        item["pan_enc"] = cipher.encrypt(data["pan_card_number"], f"pan:{user_id}")
-        item["pan_masked"] = security.mask_pan(data["pan_card_number"])
     item = {k: v for k, v in item.items() if v is not None}
 
     # The resource's client serialises plain Python values for us.
@@ -98,8 +91,7 @@ def to_public(user: dict) -> dict:
         "id": user["id"], "username": user["username"], "email": user["email"],
         "phone_number": user["phone_number"], "user_type": user.get("user_type", "Farmer"),
         "role": user.get("role", "user"), "preferred_crops": list(user.get("preferred_crops", [])),
-        "farm_id": user.get("farm_id"), "aadhar_id": user.get("aadhar_masked"),
-        "pan_card_number": user.get("pan_masked"), "created_at": user["created_at"],
+        "farm_id": user.get("farm_id"), "created_at": user["created_at"],
         "disabled": bool(user.get("disabled", False)),
     }
 

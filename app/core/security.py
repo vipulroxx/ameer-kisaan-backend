@@ -138,15 +138,6 @@ def get_cipher() -> FieldCipher:
     return _cipher
 
 
-def mask_aadhaar(value: str) -> str:
-    digits = re.sub(r"\D", "", value)
-    return f"XXXX-XXXX-{digits[-4:]}" if len(digits) >= 4 else "XXXX"
-
-
-def mask_pan(value: str) -> str:
-    return f"{value[:2]}XXXXXX{value[-2:]}" if len(value) == 10 else "XXXXXXXXXX"
-
-
 def mask_email(email: str) -> str:
     name, _, domain = email.partition("@")
     return f"{name[:1]}***@{domain}"
