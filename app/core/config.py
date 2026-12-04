@@ -85,6 +85,9 @@ class Settings(BaseSettings):
     azure_openai_chat_deployment: str | None = None
     azure_openai_embed_deployment: str | None = None
     llm_timeout_seconds: float = 60.0
+    # Groq reasoning models (e.g. Qwen) must get "parsed" or "hidden" when tools are sent,
+    # otherwise Groq answers 400. Defaults to "hidden" for api.groq.com; "none" sends nothing.
+    llm_reasoning_format: str | None = None
     # Zero-cost guard: hard ceilings per UTC day on calls to cloud AI providers, kept below
     # the free plans' own daily quotas (Groq ~1,000 requests and ~200,000 tokens, Gemini
     # embeddings ~1,000 requests). Past a ceiling the app refuses the call instead of making

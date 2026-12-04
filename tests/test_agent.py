@@ -105,3 +105,91 @@ def test_clear_history(client):
 def test_think_blocks_removed():
     from app.ai import guardrails
     assert guardrails.check_output("<think>plan the answer</think>Sow in November [1].") == "Sow in November [1]."
+
+
+# --- Regressions from production (Dec 2026): Groq rejected tool calls, then rate-limited ---
+
+class _NoToolsLLM:
+    """A provider that rejects any request carrying tools, like Groq without reasoning_format."""
+    name = "no-tools"
+
+    def __init__(self):
+        self.calls = []
+
+    def chat_messages(self, messages, tools=None):
+        self.calls.append(bool(tools))
+        if tools:
+            raise ToolsUnsupported("400 tool_use_failed")
+        return {"content": "Ranchi: 10-24°C, no rain [1].", "tool_calls": []}
+
+
+def test_weather_anywhere_in_india_even_when_tool_calling_is_rejected(client, monkeypatch):
+    from app.core.config import get_settings
+    monkeypatch.setattr(get_settings(), "ai_web_tools", True)
+    llm = _NoToolsLLM()
+    monkeypatch.setattr(agent, "get_llm", lambda: llm)
+    monkeypatch.setattr(tools, "geocode", lambda place: ("Bengaluru, Karnataka", 12.97, 77.59))
+    monkeypatch.setattr(tools, "_get", lambda url, params: {
+        "current": {"temperature_2m": 22, "relative_humidity_2m": 70, "wind_speed_10m": 9, "precipitation": 0},
+        "daily": {"time": ["2026-12-04"], "temperature_2m_min": [17], "temperature_2m_max": [27],
+                  "precipitation_sum": [0], "precipitation_probability_max": [10]}})
+    h, _ = make_user(client, "asha@example.com")
+    body = client.post(ASK, headers=h, json={"question": "weather in bangalore", "language": "hi"}).json()
+    assert body["grounded"], body
+    assert body["sources"][-1]["title"] == "Weather forecast: Bengaluru, Karnataka"
+    assert "weather" in [s["tool"] for s in body["steps"]]
+    assert llm.calls == [True, False]  # tools refused once, then one plain answer from what was found
+
+
+def test_busy_provider_returns_the_found_passages_in_hindi(client, monkeypatch):
+    from app.ai.providers import ProviderRateLimited
+
+    class Busy:
+        name = "busy"
+
+        def chat_messages(self, messages, tools=None):
+            raise ProviderRateLimited("429", 20)
+
+    monkeypatch.setattr(agent, "get_llm", Busy)
+    h, _ = make_user(client, "asha@example.com")
+    r = client.post(ASK, headers=h, json={"question": "धान में बुवाई कब करें?", "language": "hi"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["grounded"] and body["answer"].startswith(agent.BUSY_NOTE["hi"])
+    assert "[1]" in body["answer"]
+
+
+def test_busy_provider_with_nothing_found_says_so_in_hindi(client, monkeypatch):
+    from app.ai.providers import ProviderRateLimited
+    from app.core.config import get_settings
+    monkeypatch.setattr(get_settings(), "rag_max_distance", 0.0)
+
+    class Busy:
+        name = "busy"
+
+        def chat_messages(self, messages, tools=None):
+            raise ProviderRateLimited("429", 20)
+
+    monkeypatch.setattr(agent, "get_llm", Busy)
+    monkeypatch.setattr(tools, "search_web", lambda q, lang="en": [])
+    h, _ = make_user(client, "asha@example.com")
+    r = client.post(ASK, headers=h, json={"question": "क्रिकेट मैच किसने जीता?", "language": "hi"})
+    assert r.status_code == 200 and r.json()["answer"] == agent.NOT_FOUND["hi"]  # model never needed
+
+
+def test_repeated_tool_calls_run_once(client, monkeypatch):
+    calls = []
+    monkeypatch.setattr(tools, "get_weather", lambda d: calls.append(d) or [])
+    run = agent._Run("en")
+    run.call("get_weather", '{"district": "Ranchi"}')
+    run.call("get_weather", '{"district": "ranchi"}')
+    assert calls == ["Ranchi"]
+
+
+def test_place_and_weather_detection():
+    assert tools.find_place("weather in bangalore") == "bangalore"
+    assert tools.find_place("Will it rain in Patna tomorrow?") == "Patna"
+    assert tools.find_place("रांची में मौसम कैसा है?") == "Ranchi"
+    assert tools.find_place("how to grow rice") is None
+    assert tools.is_weather_question("कल बारिश होगी?") and tools.is_weather_question("weather in bangalore")
+    assert not tools.is_weather_question("धान में बुवाई कब करें?")
