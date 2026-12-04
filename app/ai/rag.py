@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from app.ai import guardrails
-from app.ai.providers import Embedder, ProviderRateLimited, get_embedder, get_llm
+from app.ai.providers import Embedder, ProviderRateLimited, ProviderUnavailable, get_embedder, get_llm
 from app.core.config import get_settings
 
 log = logging.getLogger("rag")
@@ -171,6 +171,7 @@ class KnowledgeBase:
         self.knowledge_dir, self.cache_dir, self.embedder = knowledge_dir, cache_dir, embedder
         self._lock = threading.Lock()
         self._index: VectorIndex | None = None
+        self._chunk_cache: list[Chunk] | None = None
         self.known_crops: set[str] = set()
 
     def _corpus_hash(self) -> str:
@@ -180,36 +181,49 @@ class KnowledgeBase:
             h.update(p.read_bytes())
         return h.hexdigest()[:16]
 
-    def ensure_index(self) -> VectorIndex:
+    def ensure_index(self, wait: bool = True) -> VectorIndex:
+        """Load or build the vector index.
+
+        wait=True (startup) waits out rate limits while building. wait=False (a farmer's request) makes one
+        attempt and never queues behind a build in progress, so a slow or rate-limited embedding service
+        cannot hold up an answer; the caller falls back to keyword search instead.
+        """
         if self._index is not None:
             return self._index
-        with self._lock:
-            if self._index is not None:
-                return self._index
-            chunks = chunk_documents(self.knowledge_dir)
-            self.known_crops = {c for ch in chunks for c in ch.crops if c != "general"}
-            key = self._corpus_hash()
-            cache = Path(self.cache_dir) / f"embeddings-{key}.npy" if self.cache_dir else None
-            vectors = None
-            if cache and cache.exists():
-                vectors = np.load(cache, allow_pickle=False)  # plain float array, never pickled objects
-            if vectors is None:
-                vectors = _db_cache_load(key)  # shared copy survives restarts (Postgres deployments)
-            if vectors is not None and vectors.shape[0] != len(chunks):
-                vectors = None
-            if vectors is None:
-                start = time.perf_counter()
-                rows = []
-                for b in range(0, len(chunks), 32):
-                    rows += self._embed_with_retry([c.text for c in chunks[b:b + 32]])
-                vectors = np.asarray(rows, dtype=np.float32)
-                _db_cache_save(key, vectors)
-                log.info("knowledge index built", extra={"duration_ms": round((time.perf_counter() - start) * 1000)})
-            if cache and not cache.exists():
-                cache.parent.mkdir(parents=True, exist_ok=True)
-                np.save(cache, vectors, allow_pickle=False)
-            self._index = VectorIndex(chunks, vectors)
+        if not self._lock.acquire(blocking=wait):
+            raise ProviderUnavailable("knowledge index is still being built")
+        try:
+            return self._build_index(attempts=8 if wait else 1)
+        finally:
+            self._lock.release()
+
+    def _build_index(self, attempts: int) -> VectorIndex:
+        if self._index is not None:
             return self._index
+        chunks = chunk_documents(self.knowledge_dir)
+        self.known_crops = {c for ch in chunks for c in ch.crops if c != "general"}
+        key = self._corpus_hash()
+        cache = Path(self.cache_dir) / f"embeddings-{key}.npy" if self.cache_dir else None
+        vectors = None
+        if cache and cache.exists():
+            vectors = np.load(cache, allow_pickle=False)  # plain float array, never pickled objects
+        if vectors is None:
+            vectors = _db_cache_load(key)  # shared copy survives restarts (Postgres deployments)
+        if vectors is not None and vectors.shape[0] != len(chunks):
+            vectors = None
+        if vectors is None:
+            start = time.perf_counter()
+            rows = []
+            for b in range(0, len(chunks), 32):
+                rows += self._embed_with_retry([c.text for c in chunks[b:b + 32]], attempts)
+            vectors = np.asarray(rows, dtype=np.float32)
+            _db_cache_save(key, vectors)
+            log.info("knowledge index built", extra={"duration_ms": round((time.perf_counter() - start) * 1000)})
+        if cache and not cache.exists():
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            np.save(cache, vectors, allow_pickle=False)
+        self._index = VectorIndex(chunks, vectors)
+        return self._index
 
     def _embed_with_retry(self, texts: list[str], attempts: int = 8) -> list[list[float]]:
         """Free tiers cap requests per minute; building the index waits out the limit."""
@@ -228,6 +242,43 @@ class KnowledgeBase:
         return sorted(words & self.known_crops)
 
     def search(self, question: str, k: int) -> list[Retrieved]:
+        """Vector search, or keyword search when the embedding service is unavailable."""
+        try:
+            return self._vector_search(question, k)
+        except ProviderUnavailable as exc:
+            # Rate limits, bad keys and outages must not empty the guides: keyword matching still finds
+            # the right passage for most questions, especially ones that name a crop.
+            log.warning("embeddings unavailable (%s); searching the guides by keyword", type(exc).__name__)
+            return self.keyword_search(question, k)
+
+    def _chunks(self) -> list[Chunk]:
+        if self._index is not None:
+            return self._index.chunks
+        if self._chunk_cache is None:
+            self._chunk_cache = chunk_documents(self.knowledge_dir)
+            self.known_crops = self.known_crops or {c for ch in self._chunk_cache for c in ch.crops if c != "general"}
+        return self._chunk_cache
+
+    def keyword_search(self, question: str, k: int) -> list[Retrieved]:
+        """Word-overlap ranking over the guide text. Works in Hindi and English, with crop tags as a boost."""
+        tokens = [t for t in _TOKEN_SPLIT.split(question.lower()) if len(t) >= 2 and t not in _STOPWORDS]
+        if not tokens:
+            return []
+        crops = set(self.crops_in(question))
+        scored = []
+        for c in self._chunks():
+            text = c.text.lower()
+            hits = sum(1 for t in tokens if t in text)
+            boosted = bool(crops & set(c.crops))
+            if hits == 0 or (hits / len(tokens) < 0.3 and not boosted):
+                continue
+            scored.append((hits / len(tokens) + (0.5 if boosted else 0.0), c))
+        scored.sort(key=lambda pair: -pair[0])
+        # Distance is a rough stand-in for the vector one (lower is better); keyword matches are capped
+        # so they stay inside the retrieval threshold.
+        return [Retrieved(c.text, c.doc, c.title, min(0.7, 1.0 - min(score, 1.0)) ) for score, c in scored[:k]]
+
+    def _vector_search(self, question: str, k: int) -> list[Retrieved]:
         """Structured + semantic retrieval.
 
         When the question names a crop, passages tagged with that crop are
@@ -235,7 +286,7 @@ class KnowledgeBase:
         remaining slots. Pure vector search would otherwise let a generic
         "soil" passage outrank the wheat guide for "what soil does wheat need".
         """
-        index = self.ensure_index()
+        index = self.ensure_index(wait=False)
         crops = set(self.crops_in(question))
         # Name the crops in English too, so a Hindi question ("गेहूँ ...") also matches the English guides.
         qvec = self.embedder.embed([f"{question} {' '.join(sorted(crops))}".strip()])[0]
@@ -251,6 +302,12 @@ class KnowledgeBase:
                 merged.append(h)
         return merged[:k]
 
+
+_TOKEN_SPLIT = re.compile(r"[\s.,।?!:;()\[\]\"'`/\-]+")
+_STOPWORDS = {
+    "में", "कब", "करें", "करूँ", "क्या", "कैसे", "का", "की", "के", "और", "से", "है", "हैं", "को", "पर", "लिए", "मेरा", "मेरी",
+    "the", "is", "to", "in", "of", "and", "do", "i", "my", "for", "a", "when", "what", "how", "should",
+}
 
 _kb: KnowledgeBase | None = None
 _kb_lock = threading.Lock()

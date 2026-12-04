@@ -11,6 +11,7 @@ import re
 import time
 from abc import ABC, abstractmethod
 from functools import lru_cache
+from urllib.parse import urlparse
 
 import httpx
 
@@ -114,12 +115,15 @@ def usage_today(kind: str) -> dict:
 def _post(url: str, payload: dict, headers: dict | None = None, timeout: float = 60.0) -> dict:
     try:
         r = httpx.post(url, json=payload, headers=headers or {}, timeout=timeout)
-        if r.status_code == 429:
-            raise ProviderRateLimited("AI provider rate limit reached", _retry_after(r))
-        r.raise_for_status()
-        return r.json()
     except httpx.HTTPError as exc:
         raise ProviderUnavailable(f"AI provider request failed: {type(exc).__name__}") from exc
+    if r.status_code == 429:
+        raise ProviderRateLimited("AI provider rate limit reached", _retry_after(r))
+    if r.status_code >= 400:
+        # Log the provider's reason (body only: headers carry the API key). Keeps the next failure diagnosable.
+        log.warning("AI provider returned %s on %s: %s", r.status_code, urlparse(url).path, r.text[:300].replace("\n", " "))
+        raise ProviderUnavailable(f"AI provider returned {r.status_code}")
+    return r.json()
 
 
 def _retry_after(r: httpx.Response) -> float:
