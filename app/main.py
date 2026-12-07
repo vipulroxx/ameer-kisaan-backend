@@ -24,6 +24,16 @@ def _warm_knowledge_base():
         log.warning("knowledge index not built yet: %s", type(exc).__name__)
 
 
+def _purge_retired_identity_numbers():
+    try:
+        from app.services.users import purge_retired_identity_fields
+        removed = purge_retired_identity_fields()
+        if removed:
+            log.info("removed stored Aadhaar/PAN numbers from %d account(s)", removed)
+    except Exception as exc:  # retried at the next startup
+        log.warning("could not purge stored Aadhaar/PAN numbers: %s", type(exc).__name__)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     s = get_settings()
@@ -37,6 +47,7 @@ async def lifespan(app: FastAPI):
         dynamo.create_tables()  # Postgres: create the schema if missing (idempotent)
     if s.app_env != "test":
         threading.Thread(target=_warm_knowledge_base, daemon=True).start()
+        threading.Thread(target=_purge_retired_identity_numbers, daemon=True).start()
     yield
 
 

@@ -23,3 +23,20 @@ def test_delete_account_erases_data_and_frees_the_email(client):
     assert login(client).status_code == 401
     assert client.get("/api/v1/users/me", headers=headers).status_code == 401  # the old access token no longer works
     assert register(client).status_code == 201  # the email can be used again
+
+
+def test_startup_purge_removes_stored_identity_numbers(client):
+    from app.services.users import purge_retired_identity_fields
+    assert register(client).status_code == 201
+    uid = login(client).json()["user"]["id"]
+    # An account created before Aadhaar/PAN collection was removed.
+    table("users").update_item(Key={"pk": f"USER#{uid}"},
+                               UpdateExpression="SET aadhar_enc = :a, aadhar_masked = :m, pan_enc = :p",
+                               ExpressionAttributeValues={":a": "enc", ":m": "XXXX-XXXX-0182", ":p": "enc"})
+    assert purge_retired_identity_fields(apply=False) == 1  # dry run changes nothing
+    assert "aadhar_enc" in table("users").get_item(Key={"pk": f"USER#{uid}"})["Item"]
+    assert purge_retired_identity_fields() == 1
+    stored = table("users").get_item(Key={"pk": f"USER#{uid}"})["Item"]
+    assert not any(k.startswith(("aadhar", "pan_")) for k in stored)
+    assert stored["email"] == VALID["email"]
+    assert purge_retired_identity_fields() == 0  # idempotent

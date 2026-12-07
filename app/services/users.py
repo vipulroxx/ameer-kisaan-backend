@@ -298,3 +298,31 @@ def delete_account(user_id: str) -> None:
     table("users").delete_item(Key={"pk": f"EMAIL#{normalize_email(user['email'])}"})
     table("users").delete_item(Key={"pk": f"USER#{user_id}"})
 
+
+# --- Retired identity numbers -------------------------------------------------
+
+RETIRED_IDENTITY_FIELDS = ["aadhar_enc", "aadhar_masked", "pan_enc", "pan_masked"]
+
+
+def purge_retired_identity_fields(apply: bool = True) -> int:
+    """Remove Aadhaar and PAN values stored before the app stopped collecting them.
+
+    Runs at every startup (free hosting has no shell for one-off jobs). Idempotent: once the values are
+    gone it only scans. Returns how many accounts held them.
+    """
+    users = table("users")
+    found = 0
+    kwargs = {}
+    while True:
+        page = users.scan(**kwargs)
+        for item in page.get("Items", []):
+            present = [f for f in RETIRED_IDENTITY_FIELDS if f in item]
+            if not present:
+                continue
+            found += 1
+            if apply:
+                users.update_item(Key={"pk": item["pk"]}, UpdateExpression="REMOVE " + ", ".join(present))
+        if "LastEvaluatedKey" not in page:
+            return found
+        kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
