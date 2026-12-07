@@ -212,3 +212,39 @@ def test_answers_from_the_web_when_guide_search_is_rate_limited(client, monkeypa
     r = client.post(ASK, headers=h, json={"question": "धान में बुवाई कब करें?", "language": "hi"})
     assert r.status_code == 200 and r.json()["grounded"]
     assert [s["tool"] for s in r.json()["steps"]] == ["guides", "web"]
+
+
+def test_follow_up_question_sees_the_earlier_turn(client, monkeypatch):
+    seen = []
+    real = agent.get_llm
+
+    class Spy:
+        name = "spy"
+
+        def chat_messages(self, messages, tools=None):
+            seen.append(messages)
+            return real().chat_messages(messages, tools)
+
+    monkeypatch.setattr(agent, "get_llm", lambda: Spy())
+    h, _ = make_user(client, "asha@example.com")
+    client.post(ASK, headers=h, json={"question": "When should I sow wheat? Call me on 9876543210"})
+    seen.clear()
+    body = client.post(ASK, headers=h, json={"question": "And how much water?"}).json()
+    msgs = seen[0]
+    assert [m["role"] for m in msgs[:3]] == ["system", "user", "assistant"]
+    assert "sow wheat" in msgs[1]["content"] and "9876543210" not in msgs[1]["content"]
+    assert "<source" not in msgs[2]["content"]
+    assert body["steps"][0]["query"].startswith("When should I sow wheat")  # follow-up searched with context
+    assert body["grounded"]
+
+    client.delete("/api/v1/assistant/history", headers=h)  # "New chat" starts a fresh context
+    seen.clear()
+    client.post(ASK, headers=h, json={"question": "And how much water?"})
+    assert [m["role"] for m in seen[0]] == ["system", "user"]
+
+
+def test_history_messages_are_capped_and_cleaned():
+    turns = [(f"q{i}", f"answer {i} [1] <source id='1'>x</source>") for i in range(6)]
+    msgs = agent._history_messages(turns)
+    assert len(msgs) == 2 * agent.HISTORY_TURNS and msgs[0]["content"] == "q3"
+    assert "[1]" not in msgs[1]["content"] and "<source" not in msgs[1]["content"]

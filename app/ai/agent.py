@@ -147,15 +147,44 @@ def _gather(run: _Run, question: str, district: str | None) -> str:
     return "\n".join(_source_block(i, x) for i, x in enumerate(run.sources, 1))
 
 
-def answer(question: str, language: str = "en", farmer: dict | None = None) -> dict:
+HISTORY_TURNS = 3
+HISTORY_ANSWER_CHARS = 600
+_PROMPT_TAGS = re.compile(r"</?(source|question|system)[^>]*>", re.I)
+_CITATION = re.compile(r"\s*\[\d+\]")
+_FOLLOW_UP_WORDS = 6
+
+
+def _history_messages(history: list[tuple[str, str]] | None) -> list[dict]:
+    """Earlier turns of this conversation (oldest first) as chat messages, so follow-ups
+    like "and for wheat?" make sense. Questions were redacted when saved; both sides are
+    cleaned of prompt tags and PII again and shortened, so old turns can't steer the rules."""
+    msgs = []
+    for q, a in (history or [])[-HISTORY_TURNS:]:
+        q = _PROMPT_TAGS.sub("", guardrails.redact_pii(str(q))[0])[:300]
+        a = _CITATION.sub("", _PROMPT_TAGS.sub("", guardrails.redact_pii(str(a))[0]))[:HISTORY_ANSWER_CHARS]
+        if q and a:
+            msgs += [{"role": "user", "content": q}, {"role": "assistant", "content": a}]
+    return msgs
+
+
+def _search_query(question: str, history: list[tuple[str, str]] | None) -> str:
+    """A short follow-up is searched together with the previous question."""
+    if history and len(question.split()) <= _FOLLOW_UP_WORDS:
+        return f"{guardrails.redact_pii(str(history[-1][0]))[0][:200]} {question}"
+    return question
+
+
+def answer(question: str, language: str = "en", farmer: dict | None = None,
+           history: list[tuple[str, str]] | None = None) -> dict:
     s = get_settings()
     question = guardrails.check_input(question)
     language = detect_language(question, language)
     safe_q, _ = guardrails.redact_pii(question)
     run = _Run(language)
 
-    district = tools.find_district(safe_q) or (farmer or {}).get("district")
-    context = _gather(run, safe_q, district)
+    search_q = _search_query(safe_q, history)
+    district = tools.find_district(search_q) or (farmer or {}).get("district")
+    context = _gather(run, search_q, district)
     if not run.sources:
         # Guides, web and weather all came back empty: no model call, so nothing can be invented.
         return {"answer": NOT_FOUND[language], "sources": [], "grounded": False, "steps": run.steps}
@@ -166,7 +195,7 @@ def answer(question: str, language: str = "en", farmer: dict | None = None) -> d
         farmer_bits.append(f"is in {district} district")
     system = SYSTEM_PROMPT.format(language_rule=LANGUAGE_RULES[language],
                                   farmer=f"The farmer {' and '.join(farmer_bits)}." if farmer_bits else "")
-    messages = [{"role": "system", "content": system},
+    messages = [{"role": "system", "content": system}, *_history_messages(history),
                 {"role": "user", "content": f"{context}\n\n<question>\n{safe_q}\n</question>"}]
 
     llm = get_llm()
@@ -193,7 +222,7 @@ def answer(question: str, language: str = "en", farmer: dict | None = None) -> d
             if not run.sources:
                 return {"answer": NOT_FOUND[language], "sources": [], "grounded": False, "steps": run.steps}
             context = "\n".join(_source_block(i, x) for i, x in enumerate(run.sources, 1))
-            plain = [messages[0], {"role": "user", "content": f"{context}\n\n<question>\n{safe_q}\n</question>"}]
+            plain = [messages[0], *_history_messages(history), {"role": "user", "content": f"{context}\n\n<question>\n{safe_q}\n</question>"}]
             reply = llm.chat_messages(plain, None).get("content") or ""
     except DailyBudgetExhausted:
         raise
