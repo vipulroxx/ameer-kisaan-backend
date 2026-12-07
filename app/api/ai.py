@@ -37,6 +37,19 @@ def _save_history(user_id: str, question: str, result: dict) -> None:
     })
 
 
+def _recent_turns(user_id: str) -> list[tuple[str, str]]:
+    """The last few questions and answers of this conversation, oldest first.
+    "New chat" deletes them, which starts a fresh context."""
+    try:
+        resp = table("chat").query(KeyConditionExpression=Key("user_id").eq(user_id), ScanIndexForward=False,
+                                   Limit=agent.HISTORY_TURNS)
+    except Exception:  # history is a nice-to-have; never fail the question over it
+        return []
+    now = time.time()
+    items = [i for i in resp.get("Items", []) if int(i.get("expires_at", now + 1)) > now]
+    return [(i["question"], i["answer"]) for i in reversed(items)]
+
+
 @router.post("/assistant/ask", response_model=AskResponse,
              dependencies=[Depends(rate_limit("assistant", 20, 60))])
 def ask(body: AskRequest, bg: BackgroundTasks, user: CurrentUser = Depends(get_current_user)):
@@ -44,7 +57,7 @@ def ask(body: AskRequest, bg: BackgroundTasks, user: CurrentUser = Depends(get_c
     farmer = {"crops": profile.get("preferred_crops", []), "district": body.district}
     lang = agent.detect_language(body.question, body.language if body.language in ("en", "hi") else "en")
     try:
-        result = agent.answer(body.question, body.language, farmer)
+        result = agent.answer(body.question, body.language, farmer, _recent_turns(user.id))
     except guardrails.GuardrailViolation as exc:
         bg.add_task(audit.record, "assistant.blocked", user.id, outcome="blocked")
         raise HTTPException(400, str(exc))
