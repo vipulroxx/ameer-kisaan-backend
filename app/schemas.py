@@ -235,10 +235,14 @@ class ReportStatusUpdate(ApiModel):
 
 # --- AI ---------------------------------------------------------------------
 
+CONVERSATION_ID_PATTERN = r"^([a-f0-9]{32}|earlier)$"  # "earlier": chats saved before conversations existed
+
 class AskRequest(ApiModel):
     question: str = Field(min_length=2, max_length=1000)
     language: Literal["en", "hi"] = "en"
     district: Literal[tuple(JHARKHAND_DISTRICTS)] | None = None  # type: ignore[valid-type]
+    # Continue this conversation; omitted or null starts a new one.
+    conversation_id: str | None = Field(None, pattern=CONVERSATION_ID_PATTERN)
 
 
 class Source(ApiModel):
@@ -263,6 +267,7 @@ class AskResponse(ApiModel):
     sources: list[Source]
     grounded: bool
     steps: list[AgentStep] = []
+    conversation_id: str | None = None
 
 
 class Prediction(ApiModel):

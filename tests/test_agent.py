@@ -227,20 +227,21 @@ def test_follow_up_question_sees_the_earlier_turn(client, monkeypatch):
 
     monkeypatch.setattr(agent, "get_llm", lambda: Spy())
     h, _ = make_user(client, "asha@example.com")
-    client.post(ASK, headers=h, json={"question": "When should I sow wheat? Call me on 9876543210"})
+    first = client.post(ASK, headers=h, json={"question": "When should I sow wheat? Call me on 9876543210"}).json()
+    cid = first["conversationId"]
     seen.clear()
-    body = client.post(ASK, headers=h, json={"question": "And how much water?"}).json()
+    body = client.post(ASK, headers=h, json={"question": "And how much water?", "conversation_id": cid}).json()
     msgs = seen[0]
     assert [m["role"] for m in msgs[:3]] == ["system", "user", "assistant"]
     assert "sow wheat" in msgs[1]["content"] and "9876543210" not in msgs[1]["content"]
     assert "<source" not in msgs[2]["content"]
     assert body["steps"][0]["query"].startswith("When should I sow wheat")  # follow-up searched with context
-    assert body["grounded"]
+    assert body["grounded"] and body["conversationId"] == cid
 
-    client.delete("/api/v1/assistant/history", headers=h)  # "New chat" starts a fresh context
-    seen.clear()
-    client.post(ASK, headers=h, json={"question": "And how much water?"})
+    seen.clear()  # "New chat" (no conversation id) starts a fresh context, without deleting the old chat
+    fresh = client.post(ASK, headers=h, json={"question": "And how much water?"}).json()
     assert [m["role"] for m in seen[0]] == ["system", "user"]
+    assert fresh["conversationId"] != cid
 
 
 def test_history_messages_are_capped_and_cleaned():
@@ -248,3 +249,35 @@ def test_history_messages_are_capped_and_cleaned():
     msgs = agent._history_messages(turns)
     assert len(msgs) == 2 * agent.HISTORY_TURNS and msgs[0]["content"] == "q3"
     assert "[1]" not in msgs[1]["content"] and "<source" not in msgs[1]["content"]
+
+
+def test_past_conversations_are_kept_listed_reopened_and_deleted(client):
+    h, _ = make_user(client, "asha@example.com")
+    a = client.post(ASK, headers=h, json={"question": "When should I sow wheat?"}).json()["conversationId"]
+    client.post(ASK, headers=h, json={"question": "How much water for wheat?", "conversation_id": a})
+    b = client.post(ASK, headers=h, json={"question": "Paddy pests in Ranchi?"}).json()["conversationId"]
+
+    convs = client.get("/api/v1/assistant/conversations", headers=h).json()["items"]
+    assert [c["id"] for c in convs] == [b, a]
+    assert convs[1]["title"] == "When should I sow wheat?" and convs[1]["count"] == 2
+
+    latest = client.get("/api/v1/assistant/history", headers=h).json()
+    assert latest["conversationId"] == b and len(latest["items"]) == 1
+    old = client.get(f"/api/v1/assistant/history?conversation_id={a}", headers=h).json()
+    assert [i["question"] for i in old["items"]] == ["How much water for wheat?", "When should I sow wheat?"]
+
+    assert client.delete(f"/api/v1/assistant/history?conversation_id={a}", headers=h).status_code == 204
+    assert [c["id"] for c in client.get("/api/v1/assistant/conversations", headers=h).json()["items"]] == [b]
+    assert client.get("/api/v1/assistant/history?conversation_id=../x", headers=h).status_code == 422
+    assert client.post(ASK, headers=h, json={"question": "hi there", "conversation_id": "nope"}).status_code == 422
+
+
+def test_chats_saved_before_conversations_show_as_earlier(client):
+    from app.db.dynamo import table
+    h, uid = make_user(client, "asha@example.com")
+    table("chat").put_item(Item={"user_id": uid, "message_id": "000000000000001#abc", "question": "Old question",
+                                 "answer": "Old answer", "grounded": True, "sources": [], "steps": [],
+                                 "expires_at": 4102444800})
+    convs = client.get("/api/v1/assistant/conversations", headers=h).json()["items"]
+    assert convs == [{"id": "earlier", "title": "Old question", "count": 1, "updatedAt": 0}]
+    assert client.get("/api/v1/assistant/history?conversation_id=earlier", headers=h).json()["items"][0]["answer"] == "Old answer"
