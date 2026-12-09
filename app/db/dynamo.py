@@ -37,6 +37,8 @@ TABLES: dict[str, dict] = {
     # Append-only. In AWS the app's IAM role may only PutItem/Query here.
     "audit": {"keys": [("day", "HASH"), ("event_id", "RANGE")], "attrs": {"day": "S", "event_id": "S"},
               "ttl": "expires_at"},
+    # One row per day: the admin report's headline numbers and alerts (app/services/insights.py).
+    "insights": {"keys": [("pk", "HASH"), ("day", "RANGE")], "attrs": {"pk": "S", "day": "S"}},
     "chat": {"keys": [("user_id", "HASH"), ("message_id", "RANGE")],
              "attrs": {"user_id": "S", "message_id": "S"}, "ttl": "expires_at"},
 }

@@ -105,6 +105,10 @@ class Settings(BaseSettings):
     ai_daily_web_requests: int = 30
     agent_max_steps: int = 3
 
+    # Shared secret for the daily-report job (.github/workflows/daily-report.yml). Unset = the
+    # job's endpoint is switched off. Admins can always open the report in the app.
+    insights_cron_token: str | None = None
+
     knowledge_dir: str = "knowledge"
     index_cache_dir: str = "/tmp/ameer-kisaan-index"  # noqa: S108 - private per-container disk, rebuilt on start
     rag_top_k: int = 4
