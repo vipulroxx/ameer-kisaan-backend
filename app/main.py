@@ -24,6 +24,21 @@ def _warm_knowledge_base():
         log.warning("knowledge index not built yet: %s", type(exc).__name__)
 
 
+def _daily_report_loop():
+    """Saves yesterday's admin report once a day, by itself (app/services/insights.py)."""
+    import time
+
+    from app.services import insights
+    while True:
+        try:
+            day = insights.ensure_daily_snapshot()
+            if day:
+                log.info("daily report saved for %s", day)
+        except Exception:  # noqa: BLE001 - try again at the next check
+            log.warning("daily report could not be saved; will retry", exc_info=True)
+        time.sleep(15 * 60)
+
+
 def _purge_retired_identity_numbers():
     try:
         from app.services.users import purge_retired_identity_fields
@@ -52,6 +67,7 @@ async def lifespan(app: FastAPI):
     if s.app_env != "test":
         threading.Thread(target=_warm_knowledge_base, daemon=True).start()
         threading.Thread(target=_purge_retired_identity_numbers, daemon=True).start()
+        threading.Thread(target=_daily_report_loop, daemon=True).start()
     yield
 
 
