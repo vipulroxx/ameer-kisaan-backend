@@ -272,6 +272,7 @@ class AskResponse(ApiModel):
     sources: list[Source]
     grounded: bool
     steps: list[AgentStep] = []
+    follow_ups: list[str] = []
     conversation_id: str | None = None
 
 

@@ -63,7 +63,8 @@ def _save_history(user_id: str, conversation_id: str, question: str, result: dic
         "conversation_id": conversation_id,
         "question": redacted_q, "answer": result["answer"], "grounded": result["grounded"],
         "sources": [{"title": s["title"], "url": s.get("url"), "kind": s.get("kind", "guide")} for s in result["sources"]],
-        "steps": result.get("steps", []), "expires_at": int(now) + HISTORY_DAYS * 86400,
+        "steps": result.get("steps", []), "follow_ups": result.get("follow_ups", []),
+        "expires_at": int(now) + HISTORY_DAYS * 86400,
     })
 
 
@@ -126,7 +127,8 @@ def history(limit: int = 20, conversation_id: str | None = None, user: CurrentUs
         return x if isinstance(x, dict) else {"title": x, "url": None, "kind": "guide"}
     return {"conversationId": conversation_id,
             "items": [{"question": i["question"], "answer": i["answer"], "grounded": i["grounded"],
-                       "sources": [source(x) for x in i.get("sources", [])], "steps": i.get("steps", [])}
+                       "sources": [source(x) for x in i.get("sources", [])], "steps": i.get("steps", []),
+                       "followUps": i.get("follow_ups", [])}
                       for i in items]}
 
 
