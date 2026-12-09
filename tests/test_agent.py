@@ -1,8 +1,9 @@
 """Kisaan AI agent: tool use, Hindi, web sources and fallbacks (network tools are patched)."""
-from datetime import date, timedelta
+from datetime import timedelta
 
 from app.ai import agent, tools
 from app.ai.providers import ToolsUnsupported
+from app.api import crops
 from tests.conftest import make_user
 
 ASK = "/api/v1/assistant/ask"
@@ -353,7 +354,7 @@ def test_personal_questions_are_answered_from_the_farmers_own_records(client, mo
     monkeypatch.setattr(agent, "get_llm", lambda: Spy())
     h, _ = make_user(client, "records@example.com")
     other, _ = make_user(client, "neighbour@example.com")
-    sown = (date.today() - timedelta(days=30)).isoformat()
+    sown = (crops._today() - timedelta(days=30)).isoformat()  # India time, like the app
     assert client.post("/api/v1/crops/cycles", headers=h, json={"crop": "rice", "sownOn": sown, "areaAcres": 2}).status_code == 201
     for name, qty in (("Paddy", 12), ("Paddy", 3)):
         client.post("/api/v1/inventory", headers=h, json={"productName": name, "variety": "Naveen 9876543210", "quantity": qty,
