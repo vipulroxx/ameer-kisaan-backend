@@ -30,6 +30,10 @@ def _purge_retired_identity_numbers():
         removed = purge_retired_identity_fields()
         if removed:
             log.info("removed stored Aadhaar/PAN numbers from %d account(s)", removed)
+        from app.services.users import redact_stored_free_text
+        cleaned = redact_stored_free_text()
+        if cleaned:
+            log.info("removed identity numbers from %d forum post(s) / report(s)", cleaned)
     except Exception as exc:  # retried at the next startup
         log.warning("could not purge stored Aadhaar/PAN numbers: %s", type(exc).__name__)
 

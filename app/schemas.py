@@ -11,6 +11,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
+from app.ai.guardrails import redact_pii
+
 SAFE_TEXT = re.compile(r"^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$")  # no control characters
 
 
@@ -51,13 +53,15 @@ def _validate_crops(v: list[str] | None) -> list[str] | None:
 
 # --- Auth -------------------------------------------------------------------
 
+PHONE_RE = r"^(\+91[- ]?)?[6-9]\d{9}$"
 _RETIRED_IDENTITY_KEYS = {"aadhar_id", "aadharId", "pan_card_number", "panCardNumber"}
 
 
 class RegisterRequest(ApiModel):
     username: str = Field(min_length=3, max_length=40, pattern=r"^[\w .'-]+$")
     email: EmailStr
-    phone_number: str = Field(pattern=r"^(\+91[- ]?)?[6-9]\d{9}$")
+    # Optional: used only so an admin can call about a report the farmer filed.
+    phone_number: str | None = Field(default=None, pattern=PHONE_RE)
     password: str = Field(min_length=1, max_length=128)
     farm_id: str | None = Field(default=None, pattern=FARM_ID_RE)
     preferred_crops: list[str] = Field(default_factory=list, max_length=30)
@@ -88,7 +92,7 @@ class UserOut(ApiModel):
     id: str
     username: str
     email: str
-    phone_number: str
+    phone_number: str | None = None
     user_type: str
     role: str
     preferred_crops: list[str] = []
@@ -107,7 +111,7 @@ class TokenResponse(ApiModel):
 
 class ProfileUpdate(ApiModel):
     username: str | None = Field(default=None, min_length=3, max_length=40, pattern=r"^[\w .'-]+$")
-    phone_number: str | None = Field(default=None, pattern=r"^(\+91[- ]?)?[6-9]\d{9}$")
+    phone_number: str | None = Field(default=None, pattern=f"^({PHONE_RE[1:-1]})?$")  # "" removes it
     farm_id: str | None = Field(default=None, pattern=FARM_ID_RE)
     preferred_crops: list[str] | None = Field(default=None, max_length=30)
 
@@ -170,7 +174,8 @@ class InventoryOut(ApiModel):
 
 class PostIn(ApiModel):
     text: str = Field(min_length=1, max_length=2000)
-    _c = field_validator("text")(lambda cls, v: _clean(v))
+    # Forum posts are seen by every member: Aadhaar, PAN, phone numbers and emails are removed.
+    _c = field_validator("text")(lambda cls, v: redact_pii(_clean(v))[0])
 
 
 class ReplyOut(ApiModel):
