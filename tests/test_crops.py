@@ -158,3 +158,15 @@ def test_inventory_categories_units_and_dates(client, auth_headers):
     assert client.post("/api/v1/inventory", headers=auth_headers, json={**base, "unit": "bags"}).status_code == 422
     future = (crops._today() + timedelta(days=10)).isoformat()
     assert client.post("/api/v1/inventory", headers=auth_headers, json={**base, "harvestDate": future}).status_code == 422
+
+
+def test_sowing_date_can_be_corrected_until_a_stage_is_recorded(client):
+    h, _ = make_user(client, "fix-sowing@example.com")
+    c = _cycle(client, h, crop="rice", days_ago=0)
+    earlier = (crops._today() - timedelta(days=12)).isoformat()
+    r = client.patch(f"{BASE}/cycles/{c['id']}", json={"sownOn": earlier}, headers=h)
+    assert r.status_code == 200 and r.json()["sownOn"] == earlier and r.json()["dayAfterSowing"] == 12
+    future = (crops._today() + timedelta(days=5)).isoformat()
+    assert client.patch(f"{BASE}/cycles/{c['id']}", json={"sownOn": future}, headers=h).status_code == 422
+    assert _record(client, h, r.json(), "germination", 6).status_code == 200
+    assert client.patch(f"{BASE}/cycles/{c['id']}", json={"sownOn": earlier}, headers=h).status_code == 409
