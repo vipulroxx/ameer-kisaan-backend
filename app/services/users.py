@@ -50,7 +50,7 @@ def create_user(data: dict) -> dict:
         "id": user_id,
         "email": email,
         "username": data["username"],
-        "phone_number": data["phone_number"],
+        "phone_number": data.get("phone_number") or None,
         "user_type": data.get("user_type", "Farmer"),
         "role": "user",  # never taken from the request: admins are promoted explicitly
         "preferred_crops": data.get("preferred_crops") or [],
@@ -91,7 +91,7 @@ def get_user_by_email(email: str) -> dict | None:
 def to_public(user: dict) -> dict:
     return {
         "id": user["id"], "username": user["username"], "email": user["email"],
-        "phone_number": user["phone_number"], "user_type": user.get("user_type", "Farmer"),
+        "phone_number": user.get("phone_number"), "user_type": user.get("user_type", "Farmer"),
         "role": user.get("role", "user"), "preferred_crops": list(user.get("preferred_crops", [])),
         "farm_id": user.get("farm_id"), "created_at": user["created_at"],
         "disabled": bool(user.get("disabled", False)),
@@ -104,15 +104,20 @@ def display_name(user_id: str) -> str:
 
 
 def update_profile(user_id: str, changes: dict) -> dict:
-    changes = {k: v for k, v in changes.items() if v is not None}
-    if not changes:
+    remove = [k for k, v in changes.items() if v == "" and k == "phone_number"]  # optional: "" deletes it
+    changes = {k: v for k, v in changes.items() if v is not None and k not in remove}
+    if not changes and not remove:
         return get_user(user_id)
-    names = {f"#{k}": k for k in changes}
+    names = {f"#{k}": k for k in [*changes, *remove]}
     values = {f":{k}": v for k, v in changes.items()}
-    expr = "SET " + ", ".join(f"#{k} = :{k}" for k in changes)
+    expr = " ".join(filter(None, [
+        "SET " + ", ".join(f"#{k} = :{k}" for k in changes) if changes else "",
+        "REMOVE " + ", ".join(f"#{k}" for k in remove) if remove else "",
+    ]))
+    kwargs = {"ExpressionAttributeValues": values} if values else {}
     return table("users").update_item(
         Key={"pk": f"USER#{user_id}"}, UpdateExpression=expr, ExpressionAttributeNames=names,
-        ExpressionAttributeValues=values, ConditionExpression="attribute_exists(pk)", ReturnValues="ALL_NEW",
+        ConditionExpression="attribute_exists(pk)", ReturnValues="ALL_NEW", **kwargs,
     )["Attributes"]
 
 
@@ -326,3 +331,29 @@ def purge_retired_identity_fields(apply: bool = True) -> int:
             return found
         kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
 
+
+
+def redact_stored_free_text(apply: bool = True) -> int:
+    """Remove identity numbers already saved in forum posts and replies (all kinds: everyone sees
+    them) and in report descriptions (Aadhaar and PAN). Runs at startup; idempotent."""
+    from app.ai.guardrails import IDENTITY_NUMBERS, redact_pii
+    changed = 0
+    for name, field, kinds, key_attrs in (("forum", "text", None, ("pk", "sk")),
+                                          ("reports", "description", IDENTITY_NUMBERS, ("owner_id", "report_id"))):
+        t, kwargs = table(name), {}
+        while True:
+            page = t.scan(**kwargs)
+            for item in page.get("Items", []):
+                value = item.get(field)
+                if not isinstance(value, str):
+                    continue
+                clean, found = redact_pii(value, kinds)
+                if found:
+                    changed += 1
+                    if apply:
+                        t.update_item(Key={k: item[k] for k in key_attrs}, UpdateExpression="SET #f = :v",
+                                      ExpressionAttributeNames={"#f": field}, ExpressionAttributeValues={":v": clean})
+            if "LastEvaluatedKey" not in page:
+                break
+            kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+    return changed

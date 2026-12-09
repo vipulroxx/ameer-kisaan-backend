@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from boto3.dynamodb.conditions import Key
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
 
+from app.ai import guardrails
 from app.core import audit
 from app.core.config import get_settings
 from app.core.deps import CurrentUser, get_current_user, rate_limit, require_admin
@@ -68,7 +69,7 @@ async def create_report(
         keys.append(storage.put_image(f"reports/{user.id}/{report_id}", clean, ctype))
     now = datetime.now(timezone.utc).isoformat()
     item = {"owner_id": user.id, "report_id": report_id, "crop": crop.strip(), "category": category,
-            "severity": severity, "description": description.strip(), "status": "open", "photo_keys": keys,
+            "severity": severity, "description": guardrails.redact_pii(description.strip(), guardrails.IDENTITY_NUMBERS)[0], "status": "open", "photo_keys": keys,
             "created_at": now, "updated_at": now}
     if district:
         item["district"] = district.strip()

@@ -35,7 +35,8 @@ TABLES: dict[str, dict] = {
     # One item per crop season: stages, photo keys and the officer report it was sent as.
     "crops": {"keys": [("owner_id", "HASH"), ("cycle_id", "RANGE")], "attrs": {"owner_id": "S", "cycle_id": "S"}},
     # Append-only. In AWS the app's IAM role may only PutItem/Query here.
-    "audit": {"keys": [("day", "HASH"), ("event_id", "RANGE")], "attrs": {"day": "S", "event_id": "S"}},
+    "audit": {"keys": [("day", "HASH"), ("event_id", "RANGE")], "attrs": {"day": "S", "event_id": "S"},
+              "ttl": "expires_at"},
     "chat": {"keys": [("user_id", "HASH"), ("message_id", "RANGE")],
              "attrs": {"user_id": "S", "message_id": "S"}, "ttl": "expires_at"},
 }

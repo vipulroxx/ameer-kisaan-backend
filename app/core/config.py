@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     login_max_attempts: int = 5
     login_lockout_minutes: int = 15
     # 32-byte key, base64 encoded, used for AES-256-GCM field encryption of
-    # sensitive identifiers (Aadhaar, PAN). Stored in Secrets Manager in AWS.
+    # sensitive fields. Aadhaar and PAN are no longer collected. Stored in Secrets Manager in AWS.
     field_encryption_key: str = Field(min_length=40)
 
     # --- Web / cookies --------------------------------------------------

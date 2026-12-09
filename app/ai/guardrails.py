@@ -38,10 +38,16 @@ def check_input(text: str) -> str:
     return text
 
 
-def redact_pii(text: str) -> tuple[str, list[str]]:
-    """Remove identifiers before text leaves our system for an LLM provider."""
+IDENTITY_NUMBERS = ("aadhaar", "pan")
+
+
+def redact_pii(text: str, kinds: tuple[str, ...] | None = None) -> tuple[str, list[str]]:
+    """Remove identifiers (all kinds, or only `kinds`) before text is stored, shown to
+    others or sent to an LLM provider."""
     found = []
     for name, pat in PII_PATTERNS.items():
+        if kinds is not None and name not in kinds:
+            continue
         if pat.search(text):
             found.append(name)
             text = pat.sub(f"[{name} removed]", text)

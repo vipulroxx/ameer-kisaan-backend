@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from app.db.dynamo import table
 
 log = logging.getLogger("audit")
+AUDIT_RETENTION_DAYS = 365
 
 
 def record(action: str, actor_id: str | None, *, target: str | None = None,
@@ -24,6 +25,8 @@ def record(action: str, actor_id: str | None, *, target: str | None = None,
         "actor_id": actor_id or "anonymous",
         "outcome": outcome,
         "at": now.isoformat(),
+        # Kept one year (covers the 180-day log retention CERT-In asks for), then deleted.
+        "expires_at": int(now.timestamp()) + AUDIT_RETENTION_DAYS * 86400,
     }
     if target:
         item["target"] = target
