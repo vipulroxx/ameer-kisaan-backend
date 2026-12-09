@@ -6,7 +6,7 @@ import uuid
 from boto3.dynamodb.conditions import Key
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Response, UploadFile
 
-from app.ai import agent, guardrails, vision
+from app.ai import agent, farm_context, guardrails, vision
 from app.ai.providers import DailyBudgetExhausted, ProviderRateLimited, ProviderUnavailable
 from app.api.reports import read_limited
 from app.core import audit
@@ -87,7 +87,7 @@ def ask(body: AskRequest, bg: BackgroundTasks, user: CurrentUser = Depends(get_c
     conversation_id = body.conversation_id or uuid.uuid4().hex
     turns = _recent_turns(user.id, conversation_id) if body.conversation_id else []
     try:
-        result = agent.answer(body.question, body.language, farmer, turns)
+        result = agent.answer(body.question, body.language, farmer, turns, farm_context.summary(user.id, profile))
     except guardrails.GuardrailViolation as exc:
         bg.add_task(audit.record, "assistant.blocked", user.id, outcome="blocked")
         raise HTTPException(400, str(exc))
