@@ -17,7 +17,7 @@ import json
 import logging
 import re
 
-from app.ai import guardrails, rag, tools
+from app.ai import farm_context, guardrails, rag, tools
 from app.ai.providers import DailyBudgetExhausted, ProviderUnavailable, ToolsUnsupported, get_llm
 from app.core.config import get_settings
 
@@ -39,7 +39,10 @@ Rules:
 6. Use get_weather for questions about rain, spraying or irrigation timing when a place is known. When a
    forecast is given, state the numbers (temperature, rain, chance of rain) and what they mean for farm work.
 7. {language_rule}
-8. After the answer, write a line "FOLLOW-UPS:" and then exactly 3 short questions this farmer could ask next about the
+8. A <source> titled "Your records in Ameer Kisaan" is this farmer's own crops, stock and problem reports from the
+   app. Use it for questions about their farm (what is due, when to harvest, how much stock, report status); work
+   out totals and days from it, and connect it with the other sources (e.g. weather for a crop that is due).
+9. After the answer, write a line "FOLLOW-UPS:" and then exactly 3 short questions this farmer could ask next about the
    same topic, one per line starting with "? ". Write them in the same language as the answer, no citations.
 {farmer}"""
 
@@ -213,8 +216,16 @@ class _Run:
         return BUSY_NOTE[self.language] + "\n\n" + "\n".join(parts)
 
 
-def _gather(run: _Run, question: str, district: str | None) -> str:
-    """Guides first, then the tools any sensible agent would call for this question."""
+FARM_TITLE = "Your records in Ameer Kisaan"
+
+
+def _gather(run: _Run, question: str, district: str | None, farm: str = "") -> str:
+    """The farmer's own records (for questions about their farm), the guides, then the tools any
+    sensible agent would call for this question."""
+    personal = bool(farm) and farm_context.is_personal(question)
+    if personal:
+        run.add([{"title": FARM_TITLE, "text": farm, "document": "my-farm", "kind": "farm", "score": 1.0}])
+        run.steps.append({"tool": "farm", "query": "", "results": 1})
     guide_hits = run.guides(question)
     run.steps.append({"tool": "guides", "query": question[:200], "results": len(guide_hits)})
     if guide_hits:
@@ -223,7 +234,7 @@ def _gather(run: _Run, question: str, district: str | None) -> str:
         place = tools.find_place(question) or district
         if place:
             run.call("get_weather", json.dumps({"district": place}))
-    if not guide_hits and not any(x["kind"] == "weather" for x in run.sources):
+    if not guide_hits and not personal and not any(x["kind"] == "weather" for x in run.sources):
         run.call("search_web", json.dumps({"query": question[:200], "language": run.language}))
     if not run.sources:
         return "Nothing in the Ameer Kisaan guides, the web or the weather service matched this question yet."
@@ -258,7 +269,7 @@ def _search_query(question: str, history: list[tuple[str, str]] | None) -> str:
 
 
 def answer(question: str, language: str = "en", farmer: dict | None = None,
-           history: list[tuple[str, str]] | None = None) -> dict:
+           history: list[tuple[str, str]] | None = None, farm: str = "") -> dict:
     s = get_settings()
     question = guardrails.check_input(question)
     language = detect_language(question, language)
@@ -267,7 +278,7 @@ def answer(question: str, language: str = "en", farmer: dict | None = None,
 
     search_q = _search_query(safe_q, history)
     district = tools.find_district(search_q) or (farmer or {}).get("district")
-    context = _gather(run, search_q, district)
+    context = _gather(run, search_q, district, farm)
     if not run.sources:
         # Guides, web and weather all came back empty: no model call, so nothing can be invented.
         return {"answer": NOT_FOUND[language], "sources": [], "grounded": False, "steps": run.steps}

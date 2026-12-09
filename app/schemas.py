@@ -256,7 +256,7 @@ class Source(ApiModel):
     document: str
     score: float
     url: str | None = None
-    kind: Literal["guide", "web", "weather"] = "guide"
+    kind: Literal["guide", "web", "weather", "farm"] = "guide"
 
 
 class AgentStep(ApiModel):

@@ -1,4 +1,6 @@
 """Kisaan AI agent: tool use, Hindi, web sources and fallbacks (network tools are patched)."""
+from datetime import date, timedelta
+
 from app.ai import agent, tools
 from app.ai.providers import ToolsUnsupported
 from tests.conftest import make_user
@@ -333,3 +335,43 @@ def test_stray_foreign_script_and_cut_off_thinking_are_removed():
     from app.ai import guardrails
     assert guardrails.check_output("planning the answer…</think>गेहूँ नवंबर में बोएँ।") == "गेहूँ नवंबर में बोएँ।"
     assert agent._fix_language(None, "धान की रोपाई 小麦 जुलाई में करें।", "hi") == "धान की रोपाई  जुलाई में करें।"
+
+
+# --- Kisaan AI knows the farmer's own records (read-only, own data only) ---
+
+def test_personal_questions_are_answered_from_the_farmers_own_records(client, monkeypatch):
+    seen = {}
+    real = agent.get_llm
+
+    class Spy:
+        name = "spy"
+
+        def chat_messages(self, messages, tools=None):
+            seen.setdefault("prompt", "\n".join(m.get("content") or "" for m in messages))
+            return real().chat_messages(messages, tools)
+
+    monkeypatch.setattr(agent, "get_llm", lambda: Spy())
+    h, _ = make_user(client, "records@example.com")
+    other, _ = make_user(client, "neighbour@example.com")
+    sown = (date.today() - timedelta(days=30)).isoformat()
+    assert client.post("/api/v1/crops/cycles", headers=h, json={"crop": "rice", "sownOn": sown, "areaAcres": 2}).status_code == 201
+    for name, qty in (("Paddy", 12), ("Paddy", 3)):
+        client.post("/api/v1/inventory", headers=h, json={"productName": name, "variety": "Naveen 9876543210", "quantity": qty,
+                                                           "price": 2300, "category": "produce", "unit": "quintal"})
+    client.post("/api/v1/inventory", headers=other, json={"productName": "Secret maize", "variety": "X", "quantity": 99,
+                                                           "price": 1, "category": "produce", "unit": "kg"})
+    body = client.post(ASK, headers=h, json={"question": "How much paddy do I have in my stock?", "language": "en"}).json()
+    src = body["sources"][0]
+    assert src["kind"] == "farm" and body["steps"][0]["tool"] == "farm"
+    farm = seen["prompt"]
+    assert "Rice (Paddy): 2 acre" in farm and "15 quintal" in farm and "day 30" in farm
+    assert "Secret maize" not in farm  # never another farmer's data
+    assert "records@example.com" not in farm and "9876543210" not in farm  # no identity data
+
+
+def test_general_questions_do_not_carry_the_farm_records(client):
+    h, _ = make_user(client, "general@example.com")
+    client.post("/api/v1/inventory", headers=h, json={"productName": "Paddy", "variety": "Naveen", "quantity": 1,
+                                                      "price": 1, "category": "produce", "unit": "kg"})
+    body = client.post(ASK, headers=h, json={"question": "When should wheat be sown in Jharkhand?", "language": "en"}).json()
+    assert all(s["kind"] != "farm" for s in body["sources"])
