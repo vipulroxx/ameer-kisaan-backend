@@ -281,3 +281,55 @@ def test_chats_saved_before_conversations_show_as_earlier(client):
     convs = client.get("/api/v1/assistant/conversations", headers=h).json()["items"]
     assert convs == [{"id": "earlier", "title": "Old question", "count": 1, "updatedAt": 0}]
     assert client.get("/api/v1/assistant/history?conversation_id=earlier", headers=h).json()["items"][0]["answer"] == "Old answer"
+
+
+# --- Hindi answers and follow-up questions ---
+
+def test_follow_ups_are_split_off_and_cleaned():
+    reply = ("Sow wheat on 10–30 November [1].\n- Use HD-2967.\n\n**FOLLOW-UPS:**\n? How much seed per acre? [2]\n"
+             "? Call me on 9876543210 about it\n? Ok\n? Which fertiliser at sowing?\n? A fourth one?")
+    answer, qs = agent.split_follow_ups(reply, "en")
+    assert answer.endswith("Use HD-2967.") and "FOLLOW" not in answer
+    assert qs == ["How much seed per acre?", "Call me on [phone removed] about it?", "Which fertiliser at sowing?"]
+    hi_answer, hi_qs = agent.split_follow_ups("गेहूँ 10–30 नवंबर में बोएँ [1]।\nआगे के सवाल:\n? Which seed?\n? प्रति एकड़ कितना बीज?", "hi")
+    assert hi_answer == "गेहूँ 10–30 नवंबर में बोएँ [1]।" and hi_qs == ["प्रति एकड़ कितना बीज?"]  # English dropped in Hindi
+
+
+def test_ask_always_returns_follow_ups_in_the_right_language(client):
+    h, _ = make_user(client, "follow@example.com")
+    en = client.post(ASK, headers=h, json={"question": "When should I sow wheat in Jharkhand?", "language": "en"}).json()
+    assert len(en["followUps"]) == 3 and all(q.endswith("?") for q in en["followUps"])
+    hi = client.post(ASK, headers=h, json={"question": "धान में कीट लगा है क्या करें?", "language": "hi",
+                                           "conversationId": en["conversationId"]}).json()
+    assert all(agent.DEVANAGARI.search(q) for q in hi["followUps"])
+    saved = client.get("/api/v1/assistant/history", headers=h, params={"conversation_id": en["conversationId"]}).json()
+    assert saved["items"][0]["followUps"] == hi["followUps"]
+
+
+def test_hindi_reply_drift_is_repaired(client, monkeypatch):
+    class Drifty:
+        name = "drifty"
+
+        def __init__(self):
+            self.calls = []
+
+        def chat_messages(self, messages, tools=None):
+            self.calls.append(messages)
+            if messages[0]["content"] == agent.REWRITE_HI:
+                return {"content": "गेहूँ की बुवाई 10–30 नवंबर में करें [1]।\nFOLLOW-UPS:\n? कितना बीज डालें?", "tool_calls": []}
+            return {"content": "Wheat sowing should be done between 10 and 30 November in Jharkhand with irrigation 小麦 [1].",
+                    "tool_calls": []}
+
+    llm = Drifty()
+    monkeypatch.setattr(agent, "get_llm", lambda: llm)
+    h, _ = make_user(client, "drift@example.com")
+    body = client.post(ASK, headers=h, json={"question": "गेहूँ की बुवाई कब करें?", "language": "hi"}).json()
+    assert body["answer"].startswith("गेहूँ की बुवाई") and "小麦" not in body["answer"]
+    assert body["followUps"] == ["कितना बीज डालें?"]
+    assert "हिंदी" in llm.calls[0][-1]["content"]  # language reminder sits right after the question
+
+
+def test_stray_foreign_script_and_cut_off_thinking_are_removed():
+    from app.ai import guardrails
+    assert guardrails.check_output("planning the answer…</think>गेहूँ नवंबर में बोएँ।") == "गेहूँ नवंबर में बोएँ।"
+    assert agent._fix_language(None, "धान की रोपाई 小麦 जुलाई में करें।", "hi") == "धान की रोपाई  जुलाई में करें।"
