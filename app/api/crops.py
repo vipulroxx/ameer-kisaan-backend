@@ -99,13 +99,7 @@ def create_cycle(body: CycleIn, bg: BackgroundTasks, user: CurrentUser = Depends
         crop = cal.get_crop(body.crop)
     except cal.CalendarError:
         raise HTTPException(422, "Choose a crop from the list.")
-    today = _today()
-    if body.sown_on > today:
-        raise HTTPException(422, "The sowing date cannot be in the future.")
-    longest = crop["stages"][-1].end
-    if (today - body.sown_on).days > longest + 60:
-        raise HTTPException(422, f"This sowing date is more than {longest + 60} days ago; this crop would already "
-                                 "be harvested. Start a record for the current season.")
+    _check_sown_on(crop, body.sown_on)
     if body.district and body.district not in JHARKHAND_DISTRICTS:
         raise HTTPException(422, "Choose a Jharkhand district from the list.")
     count = table("crops").query(KeyConditionExpression=Key("owner_id").eq(user.id), Select="COUNT")["Count"]
@@ -189,6 +183,34 @@ def submit(cycle_id: str, bg: BackgroundTasks, user: CurrentUser = Depends(get_c
                                    ":k": list(set(item.get("report_photo_keys", [])) | set(photo_keys))})
     bg.add_task(audit.record, "crop.submit", user.id, target=cycle_id)
     item.update(report_id=report["report_id"], submitted_stages=out["recorded"])
+    return _out(item)
+
+
+class CycleUpdate(ApiModel):
+    sown_on: date
+
+
+def _check_sown_on(crop: dict, sown_on: date) -> None:
+    today = _today()
+    if sown_on > today:
+        raise HTTPException(422, "The sowing date cannot be in the future.")
+    longest = crop["stages"][-1].end
+    if (today - sown_on).days > longest + 60:
+        raise HTTPException(422, f"This sowing date is more than {longest + 60} days ago; this crop would already "
+                                 "be harvested. Start a record for the current season.")
+
+
+@router.patch("/cycles/{cycle_id}")
+def update_cycle(cycle_id: str, body: CycleUpdate, bg: BackgroundTasks, user: CurrentUser = Depends(get_current_user)):
+    """Correct the sowing date. Only before any stage is recorded: stage dates and photo checks depend on it."""
+    item = _get(user.id, cycle_id)
+    if item.get("stages"):
+        raise HTTPException(409, "Remove the recorded stages first, then change the sowing date.")
+    _check_sown_on(cal.get_crop(item["crop"]), body.sown_on)
+    item["sown_on"] = body.sown_on.isoformat()
+    table("crops").update_item(Key={"owner_id": user.id, "cycle_id": cycle_id},
+                               UpdateExpression="SET sown_on = :s", ExpressionAttributeValues={":s": item["sown_on"]})
+    bg.add_task(audit.record, "crop.update", user.id, target=cycle_id)
     return _out(item)
 
 
