@@ -256,7 +256,7 @@ class Source(ApiModel):
     document: str
     score: float
     url: str | None = None
-    kind: Literal["guide", "web", "weather", "farm"] = "guide"
+    kind: Literal["guide", "web", "weather", "farm", "community"] = "guide"
 
 
 class AgentStep(ApiModel):
@@ -273,6 +273,8 @@ class AskResponse(ApiModel):
     grounded: bool
     steps: list[AgentStep] = []
     follow_ups: list[str] = []
+    actions: list[dict] = []  # proposals only: the farmer confirms, then the app calls the normal API
+    schemes: list[str] = []   # Schemes-screen cards this answer is about
     conversation_id: str | None = None
 
 

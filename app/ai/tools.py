@@ -64,6 +64,12 @@ TOOL_SPECS = [
             "district": {"type": "string", "description": "District or town name, e.g. Ranchi, Gumla, Patna"}},
             "required": ["district"]}}},
     {"type": "function", "function": {
+        "name": "search_community",
+        "description": "Search Kisaan Chaupal, the app's farmer community, for what other farmers wrote about a "
+                       "problem or crop (experience, not checked advice).",
+        "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "Search words"}},
+                       "required": ["query"]}}},
+    {"type": "function", "function": {
         "name": "search_guides",
         "description": "Search the Ameer Kisaan guides again with different words (crops, pests, risks, "
                        "Jharkhand schemes and services).",

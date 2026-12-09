@@ -17,7 +17,7 @@ import json
 import logging
 import re
 
-from app.ai import farm_context, guardrails, rag, tools
+from app.ai import actions, community, farm_context, guardrails, rag, schemes, tools
 from app.ai.providers import DailyBudgetExhausted, ProviderUnavailable, ToolsUnsupported, get_llm
 from app.core.config import get_settings
 
@@ -42,7 +42,10 @@ Rules:
 8. A <source> titled "Your records in Ameer Kisaan" is this farmer's own crops, stock and problem reports from the
    app. Use it for questions about their farm (what is due, when to harvest, how much stock, report status); work
    out totals and days from it, and connect it with the other sources (e.g. weather for a crop that is due).
-9. After the answer, write a line "FOLLOW-UPS:" and then exactly 3 short questions this farmer could ask next about the
+9. Sources titled "Kisaan Chaupal post" are what other farmers wrote in the app's community: say "farmers in
+   Chaupal say …", treat it as experience, not checked advice, and never name anyone.
+{action_rule}
+11. After the answer, write a line "FOLLOW-UPS:" and then exactly 3 short questions this farmer could ask next about the
    same topic, one per line starting with "? ". Write them in the same language as the answer, no citations.
 {farmer}"""
 
@@ -70,7 +73,7 @@ BUSY_NOTE = {
     "en": "Kisaan AI is busy right now, so here is what the sources say. Ask again in a minute for a full answer.",
     "hi": "किसान AI अभी व्यस्त है, इसलिए स्रोतों में यह जानकारी मिली। पूरा जवाब पाने के लिए एक मिनट बाद फिर पूछें।",
 }
-STEP_LABELS = {"search_guides": "guides", "search_web": "web", "get_weather": "weather"}
+STEP_LABELS = {"search_guides": "guides", "search_web": "web", "get_weather": "weather", "search_community": "community"}
 
 
 # Scripts that never belong in an answer here (some models drift into Chinese mid-sentence).
@@ -199,6 +202,8 @@ class _Run:
         elif name == "get_weather":
             query = str(args.get("district") or args.get("place") or "")[:40]
             found = tools.get_weather(query)
+        elif name == "search_community" and query:
+            found = community.search(query)
         elif name == "search_guides" and query:
             found = self.guides(query)
         else:
@@ -230,6 +235,8 @@ def _gather(run: _Run, question: str, district: str | None, farm: str = "") -> s
     run.steps.append({"tool": "guides", "query": question[:200], "results": len(guide_hits)})
     if guide_hits:
         run.add(guide_hits)
+    if community.INTENT.search(question):
+        run.call("search_community", json.dumps({"query": question[:200]}))
     if tools.is_weather_question(question):
         place = tools.find_place(question) or district
         if place:
@@ -287,7 +294,7 @@ def answer(question: str, language: str = "en", farmer: dict | None = None,
         farmer_bits.append("grows " + ", ".join(farmer["crops"][:8]))
     if district:
         farmer_bits.append(f"is in {district} district")
-    system = SYSTEM_PROMPT.format(language_rule=LANGUAGE_RULES[language],
+    system = SYSTEM_PROMPT.format(language_rule=LANGUAGE_RULES[language], action_rule=actions.prompt_rule(),
                                   farmer=f"The farmer {' and '.join(farmer_bits)}." if farmer_bits else "")
     ask = f"{context}\n\n<question>\n{safe_q}\n</question>\n\n{LANGUAGE_REMINDER[language]}"
     messages = [{"role": "system", "content": system}, *_history_messages(history), {"role": "user", "content": ask}]
@@ -331,10 +338,13 @@ def answer(question: str, language: str = "en", farmer: dict | None = None,
         return {"answer": NOT_FOUND[language], "sources": [], "grounded": False, "steps": run.steps}
     reply = guardrails.check_output(reply or "", language)
     reply = _fix_language(llm, reply, language) if reply else reply
+    reply, proposed = actions.split_actions(reply)
     reply, follow_ups = split_follow_ups(reply, language)
     return {
         "answer": reply or guardrails.UNCLEAR_ANSWER[language],
         "follow_ups": follow_ups or default_follow_ups(safe_q, language),
+        "actions": proposed,
+        "schemes": schemes.mentioned(safe_q, reply),
         "sources": [{"title": x["title"], "document": x["document"], "score": x.get("score", 0.0),
                      "url": x.get("url"), "kind": x["kind"]} for x in run.sources],
         "grounded": True,
