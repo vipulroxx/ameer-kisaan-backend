@@ -425,12 +425,33 @@ def _dec(v):
 
 
 def save_snapshot(report: dict) -> None:
+    import json
     table("insights").put_item(Item={"pk": "DAILY", "day": report["day"], "headline": _dec(report["headline"]),
-                                     "alerts": report["alerts"], "generated_at": report["generatedAt"]})
+                                     "alerts": report["alerts"], "generated_at": report["generatedAt"],
+                                     # The full report, so a past day still opens after chat/audit rows expire.
+                                     "report_json": json.dumps(report, ensure_ascii=False)})
+
+
+def saved(day: date) -> dict | None:
+    import json
+    item = table("insights").get_item(Key={"pk": "DAILY", "day": day.isoformat()}).get("Item")
+    return json.loads(item["report_json"]) if item and item.get("report_json") else None
+
+
+def ensure_daily_snapshot() -> str | None:
+    """Save yesterday's (IST) report once. Runs by itself in the server (see app/main.py), so
+    nothing needs setting up; the keep-awake job keeps the free server running to do it."""
+    yesterday = today_ist() - timedelta(days=1)
+    if table("insights").get_item(Key={"pk": "DAILY", "day": yesterday.isoformat()}).get("Item"):
+        return None
+    save_snapshot(build(yesterday))
+    return yesterday.isoformat()
 
 
 def history(days: int = 60) -> list[dict]:
     resp = table("insights").query(KeyConditionExpression=Key("pk").eq("DAILY"), ScanIndexForward=False, Limit=days)
-    return [{"day": i["day"], **{k: (float(v) if v is not None and not isinstance(v, (str, bool)) else v)
-                                 for k, v in (i.get("headline") or {}).items()}}
+    return [{"day": i["day"], "alertCount": len(i.get("alerts") or []),
+             "highAlerts": sum(1 for a in i.get("alerts") or [] if a.get("level") == "high"),
+             **{k: (float(v) if v is not None and not isinstance(v, (str, bool)) else v)
+                for k, v in (i.get("headline") or {}).items()}}
             for i in reversed(resp.get("Items", []))]

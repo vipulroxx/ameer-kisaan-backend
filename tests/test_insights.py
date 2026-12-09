@@ -56,3 +56,16 @@ def test_bad_day_is_rejected(client):
     admin, _ = make_user(client, "boss@example.com", admin=True)
     assert client.get(f"{BASE}/admin/insights?day=2099-01-01", headers=admin).status_code == 422
     assert client.get(f"{BASE}/admin/insights?day=nope", headers=admin).status_code == 422
+
+
+def test_the_server_saves_yesterdays_report_by_itself_once(client):
+    from app.services import insights
+    _seed(client)
+    day = insights.ensure_daily_snapshot()
+    assert day == (insights.today_ist() - timedelta(days=1)).isoformat()
+    assert insights.ensure_daily_snapshot() is None  # already saved
+    admin, _ = make_user(client, "boss@example.com", admin=True)
+    past = client.get(f"{BASE}/admin/insights?day={day}", headers=admin).json()
+    assert past["day"] == day and "crops" in past
+    hist = client.get(f"{BASE}/admin/insights/history", headers=admin).json()["items"]
+    assert hist[-1]["day"] == day and "alertCount" in hist[-1]

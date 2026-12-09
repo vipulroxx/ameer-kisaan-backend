@@ -27,7 +27,9 @@ def _day(day: str | None) -> date:
 
 @router.get("", dependencies=[Depends(rate_limit("insights", 30, 300))])
 def report(day: str | None = None, admin: CurrentUser = Depends(require_admin)):
-    return insights.build(_day(day))
+    d = _day(day)
+    # Past days come from the saved copy when there is one (exactly what was true that day).
+    return (d < insights.today_ist() and insights.saved(d)) or insights.build(d)
 
 
 @router.get("/history")
