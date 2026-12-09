@@ -376,3 +376,73 @@ def test_general_questions_do_not_carry_the_farm_records(client):
                                                       "price": 1, "category": "produce", "unit": "kg"})
     body = client.post(ASK, headers=h, json={"question": "When should wheat be sown in Jharkhand?", "language": "en"}).json()
     assert all(s["kind"] != "farm" for s in body["sources"])
+
+
+# --- Community search, scheme links, ask-before-acting ---
+
+def test_community_posts_are_searched_without_author_names(client, monkeypatch):
+    seen = {}
+    real = agent.get_llm
+
+    class Spy:
+        name = "spy"
+
+        def chat_messages(self, messages, tools=None):
+            seen.setdefault("prompt", "\n".join(m.get("content") or "" for m in messages))
+            return real().chat_messages(messages, tools)
+
+    monkeypatch.setattr(agent, "get_llm", lambda: Spy())
+    poster, _ = make_user(client, "poster@example.com")
+    assert client.post("/api/v1/forum/posts", headers=poster,
+                       json={"text": "Neem oil spray stopped the stem borer in my paddy within a week."}).status_code == 201
+    h, _ = make_user(client, "asker@example.com")
+    body = client.post(ASK, headers=h, json={"question": "What do other farmers use for stem borer in paddy?"}).json()
+    community = [s for s in body["sources"] if s["kind"] == "community"]
+    assert community and any(st["tool"] == "community" for st in body["steps"])
+    assert "Neem oil spray" in seen["prompt"] and "A farmer wrote" in seen["prompt"]
+    assert "poster" not in seen["prompt"].lower()  # never the author's name or email
+
+
+def test_answers_link_the_scheme_cards_they_mention():
+    from app.ai import schemes
+    assert schemes.mentioned("मेरी पीएम-किसान की किस्त रुक गई", "Complete e-KYC for PM-KISAN") == ["pmkisan"]
+    assert schemes.mentioned("solar pump subsidy and Kisan Credit Card") == ["kcc", "kusum"]
+    assert schemes.mentioned("When to sow wheat?") == []
+
+
+def test_actions_are_validated_proposals_only():
+    from app.ai import actions
+    reply = ('I can add this to your stock. Check the details and tap Confirm.\n'
+             'ACTION: {"type": "add_stock", "product_name": "Paddy", "quantity": 10, "unit": "quintal", "price": 2300}')
+    text, found = actions.split_actions(reply)
+    assert "ACTION" not in text
+    assert found == [{"type": "add_stock", "productName": "Paddy", "category": "produce", "variety": "Paddy",
+                      "quantity": 10.0, "unit": "quintal", "price": 2300.0}]
+    bad = [
+        'ACTION: {"type": "delete_account"}',
+        'ACTION: {"type": "add_stock", "product_name": "Paddy", "quantity": -5}',
+        'ACTION: {"type": "start_crop", "crop": "coffee", "sown_on": "2026-01-01", "area_acres": 1}',
+        'ACTION: {"type": "start_crop", "crop": "rice", "sown_on": "2099-01-01", "area_acres": 1}',
+        'ACTION: not json',
+    ]
+    for line in bad:
+        assert actions.split_actions(line)[1] == []
+
+
+def test_ask_returns_a_confirmable_action_and_never_saves_it(client, monkeypatch):
+    class Proposer:
+        name = "proposer"
+
+        def chat_messages(self, messages, tools=None):
+            assert "ACTION:" in messages[0]["content"]  # the shapes are in the system prompt
+            return {"content": "Ready to add 10 quintal paddy [1]. Tap Confirm.\n"
+                               'ACTION: {"type": "add_stock", "product_name": "Paddy", "quantity": 10, "unit": "quintal"}',
+                    "tool_calls": []}
+
+    monkeypatch.setattr(agent, "get_llm", lambda: Proposer())
+    h, _ = make_user(client, "actor@example.com")
+    client.post("/api/v1/inventory", headers=h, json={"productName": "Seed", "variety": "x", "quantity": 1, "price": 1})
+    body = client.post(ASK, headers=h, json={"question": "Add 10 quintal paddy to my stock"}).json()
+    assert body["actions"][0]["type"] == "add_stock" and "ACTION" not in body["answer"]
+    stock = client.get("/api/v1/inventory", headers=h).json()
+    assert [i["productName"] for i in (stock["items"] if isinstance(stock, dict) else stock)] == ["Seed"]  # nothing saved
