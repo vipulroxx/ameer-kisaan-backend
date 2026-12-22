@@ -362,12 +362,14 @@ def test_personal_questions_are_answered_from_the_farmers_own_records(client, mo
     client.post("/api/v1/inventory", headers=other, json={"productName": "Secret maize", "variety": "X", "quantity": 99,
                                                            "price": 1, "category": "produce", "unit": "kg"})
     body = client.post(ASK, headers=h, json={"question": "How much paddy do I have in my stock?", "language": "en"}).json()
-    src = body["sources"][0]
-    assert src["kind"] == "farm" and body["steps"][0]["tool"] == "farm"
-    farm = seen["prompt"]
+    assert body["sources"][-1]["kind"] == "farm" and body["steps"][0]["tool"] == "farm"
+    farm = body["answer"]
     assert "Rice (Paddy): 2 acre" in farm and "15 quintal" in farm and "day 30" in farm
     assert "Secret maize" not in farm  # never another farmer's data
     assert "records@example.com" not in farm and "9876543210" not in farm  # no identity data
+    assert not seen  # a plain look-up never contacts an AI model
+    hi = client.post(ASK, headers=h, json={"question": "मेरे भंडार में कितना धान है?", "language": "hi"}).json()["answer"]
+    assert "आपका भंडार" in hi and "15 क्विंटल" in hi and "2 एकड़" in hi
 
 
 def test_general_questions_do_not_carry_the_farm_records(client):

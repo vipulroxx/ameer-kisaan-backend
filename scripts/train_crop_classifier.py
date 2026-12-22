@@ -17,6 +17,7 @@ labelled pest/disease photo set; the same script works on one, since each
 sub-folder name becomes a class.
 """
 import argparse
+import hashlib
 import json
 import random
 import re
@@ -166,6 +167,9 @@ def main():
         {"version": version, "held_out_accuracy": round(acc, 4), "val_images": int(len(y_true)),
          "train_images": len(train), "classes": n_cls, "per_class_accuracy": per_class}, indent=2))
     print(f"wrote model to {out}/crop_classifier.tflite")
+    print("Pin the new files in app/core/config.py, or the API will refuse to load them:")
+    for name, setting in (("tflite", "vision_model_sha256"), ("labels.json", "vision_labels_sha256")):
+        print(f'  {setting} = "{hashlib.sha256((out / f"crop_classifier.{name}").read_bytes()).hexdigest()}"')
 
 
 if __name__ == "__main__":

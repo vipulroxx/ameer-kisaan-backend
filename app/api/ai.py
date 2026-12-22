@@ -14,7 +14,6 @@ from app.core.deps import CurrentUser, get_current_user, rate_limit
 from app.db import storage
 from app.db.dynamo import table
 from app.schemas import CONVERSATION_ID_PATTERN, AskRequest, AskResponse, Prediction, VisionResponse
-from app.services import users
 
 log = logging.getLogger("assistant")
 router = APIRouter(tags=["ai"])
@@ -27,6 +26,7 @@ ERRORS = {
              "hi": "किसान AI अभी उपलब्ध नहीं है। थोड़ी देर बाद फिर कोशिश करें।"},
 }
 HISTORY_DAYS = 90
+RECORDS_SHOWN = "(The app showed the farmer their own records.)"
 
 
 LEGACY_CONVERSATION = "earlier"  # chats saved before conversations existed
@@ -75,19 +75,20 @@ def _recent_turns(user_id: str, conversation_id: str) -> list[tuple[str, str]]:
     except Exception:  # history is a nice-to-have; never fail the question over it
         log.warning("could not load conversation context", exc_info=True)
         return []
-    return [(i["question"], i["answer"]) for i in reversed(items[:agent.HISTORY_TURNS])]
+    # Earlier turns go to the AI provider, so an answer that shows the farmer's records is left out.
+    return [(i["question"], RECORDS_SHOWN if any(isinstance(x, dict) and x.get("kind") == "farm" for x in i.get("sources", []))
+             else i["answer"]) for i in reversed(items[:agent.HISTORY_TURNS])]
 
 
 @router.post("/assistant/ask", response_model=AskResponse,
              dependencies=[Depends(rate_limit("assistant", 20, 60))])
 def ask(body: AskRequest, bg: BackgroundTasks, user: CurrentUser = Depends(get_current_user)):
-    profile = users.get_user(user.id) or {}
-    farmer = {"crops": profile.get("preferred_crops", []), "district": body.district}
+    farmer = {"district": body.district}
     lang = agent.detect_language(body.question, body.language if body.language in ("en", "hi") else "en")
     conversation_id = body.conversation_id or uuid.uuid4().hex
     turns = _recent_turns(user.id, conversation_id) if body.conversation_id else []
     try:
-        result = agent.answer(body.question, body.language, farmer, turns, farm_context.summary(user.id, profile))
+        result = agent.answer(body.question, body.language, farmer, turns, farm_context.summary(user.id, lang))
     except guardrails.GuardrailViolation as exc:
         bg.add_task(audit.record, "assistant.blocked", user.id, outcome="blocked")
         raise HTTPException(400, str(exc))
@@ -124,7 +125,7 @@ def history(limit: int = 20, conversation_id: str | None = None, user: CurrentUs
     items = [i for i in items if _conversation(i) == conversation_id][:min(max(limit, 1), 50)]
 
     def source(x):  # older history rows stored titles only
-        return x if isinstance(x, dict) else {"title": x, "url": None, "kind": "guide"}
+        return {**x, "url": guardrails.safe_url(x.get("url"))} if isinstance(x, dict) else {"title": x, "url": None, "kind": "guide"}
     return {"conversationId": conversation_id,
             "items": [{"question": i["question"], "answer": i["answer"], "grounded": i["grounded"],
                        "sources": [source(x) for x in i.get("sources", [])], "steps": i.get("steps", []),
