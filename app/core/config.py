@@ -101,6 +101,8 @@ class Settings(BaseSettings):
     ai_daily_chat_requests: int = 900
     ai_daily_chat_tokens: int = 180_000
     ai_daily_embed_requests: int = 900
+    # Translating saved chats also counts as chat requests; this smaller cap keeps the rest for new questions.
+    ai_daily_translate_requests: int = 200
 
     # Kisaan AI agent tools (app/ai/tools.py). Wikipedia and Open-Meteo are free and need no key.
     # WEB_SEARCH_API_KEY optionally adds Tavily's free plan (1,000 searches/month, no card);

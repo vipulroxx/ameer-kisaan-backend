@@ -282,7 +282,7 @@ def test_chats_saved_before_conversations_show_as_earlier(client):
                                  "answer": "Old answer", "grounded": True, "sources": [], "steps": [],
                                  "expires_at": 4102444800})
     convs = client.get("/api/v1/assistant/conversations", headers=h).json()["items"]
-    assert convs == [{"id": "earlier", "title": "Old question", "count": 1, "updatedAt": 0}]
+    assert convs == [{"id": "earlier", "title": "Old question", "count": 1, "titles": {}, "updatedAt": 0}]
     assert client.get("/api/v1/assistant/history?conversation_id=earlier", headers=h).json()["items"][0]["answer"] == "Old answer"
 
 

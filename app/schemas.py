@@ -283,6 +283,12 @@ class AskResponse(ApiModel):
     actions: list[dict] = []  # proposals only: the farmer confirms, then the app calls the normal API
     schemes: list[str] = []   # Schemes-screen cards this answer is about
     conversation_id: str | None = None
+    message_id: str | None = None  # for translating this answer later
+
+
+class TranslateRequest(ApiModel):
+    message_id: str = Field(pattern=r"^\d{15}#[a-f0-9]{8}$")
+    language: Literal["en", "hi"]
 
 
 class Prediction(ApiModel):

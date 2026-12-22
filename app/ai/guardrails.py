@@ -124,10 +124,14 @@ def safe_url(url) -> str | None:
 _THINK = re.compile(r"<think>.*?(</think>|$)", re.S | re.I)
 
 
-def check_output(answer: str, language: str = "en") -> str:
+def strip_thinking(answer: str) -> str:
     answer = _THINK.sub("", answer or "")  # reasoning models may include their scratchpad
-    if "</think>" in answer:  # scratchpad whose opening tag was cut off: keep what follows it
-        answer = answer.rsplit("</think>", 1)[1]
+    # A scratchpad whose opening tag was cut off: keep what follows it.
+    return answer.rsplit("</think>", 1)[1] if "</think>" in answer else answer
+
+
+def check_output(answer: str, language: str = "en") -> str:
+    answer = strip_thinking(answer)
     answer = strip_prompt_echo(answer, language)
     answer, _ = redact_pii(answer)
     answer = strip_links(answer)
