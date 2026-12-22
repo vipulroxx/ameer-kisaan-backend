@@ -33,6 +33,11 @@ class Settings(BaseSettings):
     # sensitive fields. Aadhaar and PAN are no longer collected. Stored in Secrets Manager in AWS.
     field_encryption_key: str = Field(min_length=40)
 
+    # Continue with Google (app/api/google.py). Free, no billing needed. Unset = the button is hidden.
+    # The first CORS_ORIGINS entry must be the site's own address: Google sends people back there.
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
+
     # --- Web / cookies --------------------------------------------------
     cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:3000"]  # comma-separated in env
     cookie_secure: bool = True

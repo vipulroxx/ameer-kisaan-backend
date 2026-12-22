@@ -129,9 +129,14 @@ def update_me(body: ProfileUpdate, request: Request, bg: BackgroundTasks,
              dependencies=[Depends(rate_limit("password", 5, 600))])
 def delete_me(body: AccountDelete, request: Request, response: Response, bg: BackgroundTasks,
               user: CurrentUser = Depends(get_current_user)):
-    """Erase the account and its data. Needs the password, so a stolen session cannot do it alone."""
+    """Erase the account and its data. Needs the password, so a stolen session cannot do it alone.
+    Google accounts have none; they type their email instead, which guards against a slip."""
     record = users.get_user(user.id)
-    if not record or not security.verify_password(body.password, record["password_hash"]):
+    if record and not record.get("password_hash"):
+        ok = users.normalize_email(body.password) == record["email"]
+    else:
+        ok = bool(record) and security.verify_password(body.password, record["password_hash"])
+    if not ok:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Password is incorrect.")
     bg.add_task(audit.record, "user.delete_account", user.id, ip=client_ip(request))
     users.delete_account(user.id)
@@ -145,7 +150,7 @@ def delete_me(body: AccountDelete, request: Request, response: Response, bg: Bac
 def change_password(body: PasswordChange, request: Request, response: Response, bg: BackgroundTasks,
                     user: CurrentUser = Depends(get_current_user)):
     record = users.get_user(user.id)
-    if not record or not security.verify_password(body.current_password, record["password_hash"]):
+    if not record or not security.verify_password(body.current_password, record.get("password_hash")):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Current password is incorrect.")
     problems = security.validate_password_strength(body.new_password, record["email"])
     if problems:

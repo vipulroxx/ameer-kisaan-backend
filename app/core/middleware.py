@@ -64,7 +64,7 @@ def client_ip(request: Request) -> str:
 # Photos are same-origin (PHOTO_URL_MODE=proxy). No outside host can supply scripts, styles, fonts or AI models.
 WEB_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
            "img-src 'self' data: blob: https:; font-src 'self' data:; "
-           "connect-src 'self' https://api.open-meteo.com; frame-src 'none'; "
+           "connect-src 'self' https://api.open-meteo.com https://geocoding-api.open-meteo.com; frame-src 'none'; "
            "media-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; "
            "frame-ancestors 'none'")
 

@@ -8,7 +8,7 @@ arbitrary addresses (no SSRF). All of them cost nothing:
   * search_web    - Wikipedia (Hindi and English, free, no key). When WEB_SEARCH_API_KEY is
                     set, Tavily's free plan (1,000 searches/month, no card) is used as well,
                     capped per day by AI_DAILY_WEB_REQUESTS below its free allowance
-  * get_weather   - Open-Meteo forecast for a Jharkhand district, or any place in India found with
+  * get_weather   - Open-Meteo forecast for a Jharkhand district, or any place in the world found with
                     Open-Meteo's free geocoder (free, no key)
 
 Tool output is untrusted data: it goes to the model inside <source> blocks, and the
@@ -59,7 +59,7 @@ TOOL_SPECS = [
     {"type": "function", "function": {
         "name": "get_weather",
         "description": "Current weather and 5-day forecast (rain, temperature, humidity, wind) for a Jharkhand "
-                       "district or any town in India.",
+                       "district or any town in the world.",
         "parameters": {"type": "object", "properties": {
             "district": {"type": "string", "description": "District or town name, e.g. Ranchi, Gumla, Patna"}},
             "required": ["district"]}}},
@@ -175,18 +175,21 @@ CITY_RENAMES = {
 
 
 def geocode(place: str) -> tuple[str, float, float] | None:
-    """Open-Meteo's free geocoder, limited to India. Returns (label, lat, lon)."""
+    """Open-Meteo's free geocoder. Indian places win when a name exists in several countries.
+    Returns (label, lat, lon)."""
     place = CITY_RENAMES.get(place.strip().lower(), place.strip())
     try:
         data = _get("https://geocoding-api.open-meteo.com/v1/search",
-                    {"name": place[:60], "count": 1, "language": "en", "countryCode": "IN"})
+                    {"name": place[:60], "count": 10, "language": "en"})
     except Exception as exc:
         log.warning("geocoding failed: %s", type(exc).__name__)
         return None
-    hit = (data.get("results") or [None])[0]
-    if not hit:
+    hits = data.get("results") or []
+    if not hits:
         return None
-    label = ", ".join(x for x in (hit.get("name"), hit.get("admin1")) if x)
+    hit = next((h for h in hits if h.get("country_code") == "IN"), hits[0])
+    country = None if hit.get("country_code") == "IN" else hit.get("country")
+    label = ", ".join(x for x in (hit.get("name"), hit.get("admin1"), country) if x)
     return label, hit["latitude"], hit["longitude"]
 
 
@@ -204,7 +207,7 @@ def get_weather(district: str) -> list[dict]:
         name, lat, lon = found
     try:
         d = _get("https://api.open-meteo.com/v1/forecast", {
-            "latitude": lat, "longitude": lon, "timezone": "Asia/Kolkata", "forecast_days": 5,
+            "latitude": lat, "longitude": lon, "timezone": "auto", "forecast_days": 5,
             "current": "temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m",
             "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max"})
     except Exception as exc:

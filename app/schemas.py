@@ -4,6 +4,7 @@ JSON uses camelCase to match the existing React components. Every inbound
 field has explicit length and format limits; unknown fields are rejected.
 """
 import re
+import unicodedata
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Literal
@@ -39,13 +40,18 @@ def _clean(v: str | None) -> str | None:
     return v
 
 
+def _name_char(ch: str) -> bool:
+    # Python's \w leaves out vowel signs, so it would refuse "धान". Marks (M) and joiners are letters' parts.
+    return unicodedata.category(ch)[0] in "LMN" or ch in "_ ()'-\u200c\u200d"
+
+
 def _validate_crops(v: list[str] | None) -> list[str] | None:
     if v is None:
         return v
     cleaned = []
     for c in v:
         c = c.strip()
-        if not (1 <= len(c) <= 40) or not re.match(r"^[\w ()'-]+$", c):
+        if not (1 <= len(c) <= 40) or not all(_name_char(ch) for ch in c):
             raise ValueError("invalid crop name")
         cleaned.append(c)
     return list(dict.fromkeys(cleaned))
@@ -99,6 +105,7 @@ class UserOut(ApiModel):
     farm_id: str | None = None
     created_at: str
     disabled: bool = False
+    has_password: bool = True  # False for accounts that sign in with Google
 
 
 class TokenResponse(ApiModel):
