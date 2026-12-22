@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, mo
 from pydantic.alias_generators import to_camel
 
 from app.ai.guardrails import redact_pii
+from app.ai.languages import Language
 
 SAFE_TEXT = re.compile(r"^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$")  # no control characters
 
@@ -251,7 +252,7 @@ CONVERSATION_ID_PATTERN = r"^([a-f0-9]{32}|earlier)$"  # "earlier": chats saved 
 
 class AskRequest(ApiModel):
     question: str = Field(min_length=2, max_length=1000)
-    language: Literal["en", "hi"] = "en"
+    language: Language = "en"
     district: Literal[tuple(JHARKHAND_DISTRICTS)] | None = None  # type: ignore[valid-type]
     # Continue this conversation; omitted or null starts a new one.
     conversation_id: str | None = Field(None, pattern=CONVERSATION_ID_PATTERN)
@@ -288,7 +289,7 @@ class AskResponse(ApiModel):
 
 class TranslateRequest(ApiModel):
     message_id: str = Field(pattern=r"^\d{15}#[a-f0-9]{8}$")
-    language: Literal["en", "hi"]
+    language: Language
 
 
 class Prediction(ApiModel):

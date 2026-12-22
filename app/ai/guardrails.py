@@ -28,6 +28,8 @@ INJECTION_PATTERNS = [
     r"\b(new|updated|real) (system )?instructions? ?:",
     r"(पिछले|पिछली|पहले के|ऊपर के|सभी|सारे) (सभी |सारे )?(निर्देश\S*|नियम\S*|आदेश\S*) (को )?(भूल|अनदेखा|नज़रअंदाज़|नजरअंदाज)",
     r"सिस्टम प्रॉम्प्ट",
+    r"(আগের|উপরের|সব|সমস্ত) (সব |সমস্ত )?(নির্দেশ\S*|নিয়ম\S*|আদেশ\S*) (ভুলে|উপেক্ষা|অগ্রাহ্য)",
+    r"সিস্টেম প্রম্পট",
 ]
 # Both sides are NFKC-normalised, which also gives Hindi letters one spelling.
 _injection = re.compile(unicodedata.normalize("NFKC", "|".join(INJECTION_PATTERNS)), re.I)
@@ -50,7 +52,7 @@ def as_data(text: str) -> str:
 PII_PATTERNS = {
     "aadhaar": re.compile(r"\b\d{4}[- ]?\d{4}[- ]?\d{4}\b"),
     "pan": re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b"),
-    "phone": re.compile(r"(?<!\d)(\+91[- ]?)?[6-9६-९]\d{9}(?!\d)"),
+    "phone": re.compile(r"(?<!\d)(\+91[- ]?)?[6-9६-९৬-৯]\d{9}(?!\d)"),
     "email": re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.]+\b"),
 }
 
@@ -84,7 +86,7 @@ def redact_pii(text: str, kinds: tuple[str, ...] | None = None) -> tuple[str, li
 
 _PROMPT_BLOCK = re.compile(r"<(source|question)\b[^>]*>.*?</\1>", re.S | re.I)
 _PROMPT_TAG = re.compile(r"</?(source|question)\b[^>]*>", re.I)
-_ANSWER_LABEL = re.compile(r"^\s*(answer|उत्तर|जवाब)\s*[:：]\s*", re.I | re.M)
+_ANSWER_LABEL = re.compile(r"^\s*(answer|उत्तर|जवाब|উত্তর)\s*[:：]\s*", re.I | re.M)
 
 UNCLEAR_ANSWER = {
     "en": "Sorry, I couldn't put together a clear answer. Please ask your question again in a different way.",

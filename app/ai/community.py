@@ -14,11 +14,12 @@ from app.db.dynamo import table
 
 log = logging.getLogger("community")
 INTENT = re.compile(r"\b(other farmers?|farmers say|community|forum|chaupal|anyone|neighbou?rs?)\b|चौपाल|दूसरे किसान|"
-                    r"और किसान|किसानों ने|किसी ने|गाँव के लोग", re.I)
+                    r"और किसान|किसानों ने|किसी ने|गाँव के लोग|চৌপাল|অন্য কৃষক|কৃষকরা|গ্রামের লোক", re.I)
 SCAN_PAGES, PAGE = 4, 50
-_WORD = re.compile(r"[a-z0-9]{3,}|[ऀ-ॿ]{2,}")
+_WORD = re.compile(r"[a-z0-9]{3,}|[ऀ-ॿ]{2,}|[ঀ-৿]{2,}")
 _STOP = {"the", "and", "for", "how", "what", "with", "are", "you", "this", "that", "have", "should", "other", "farmers",
-         "क्या", "कैसे", "में", "है", "हैं", "के", "की", "का", "को", "से", "पर", "और", "किसान", "दूसरे", "चौपाल"}
+         "क्या", "कैसे", "में", "है", "हैं", "के", "की", "का", "को", "से", "पर", "और", "किसान", "दूसरे", "चौपाल",
+         "কী", "কি", "কীভাবে", "আছে", "এবং", "আর", "থেকে", "জন্য", "আমার", "অন্য", "কৃষক", "কৃষকরা", "চৌপাল"}
 
 
 def _words(text: str) -> set[str]:

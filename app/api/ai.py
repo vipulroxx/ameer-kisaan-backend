@@ -9,6 +9,7 @@ from botocore.exceptions import ClientError
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Response, UploadFile
 
 from app.ai import agent, farm_context, guardrails, translate, vision
+from app.ai.languages import CODES, say
 from app.ai.providers import DailyBudgetExhausted, ProviderRateLimited, ProviderUnavailable
 from app.api.reports import read_limited
 from app.core import audit
@@ -68,8 +69,8 @@ def _has_farm(sources: list) -> bool:
 def _save_history(user_id: str, message_id: str, conversation_id: str, question: str, result: dict) -> None:
     now = time.time()
     redacted_q, _ = guardrails.redact_pii(question)
-    # The records shown today, in both languages: a later switch needs them as they were, and no AI may see them.
-    farm = {f"farm_{x}": farm_context.summary(user_id, x) for x in ("en", "hi")} if _has_farm(result["sources"]) else {}
+    # The records shown today, in every language: a later switch needs them as they were, and no AI may see them.
+    farm = {f"farm_{x}": farm_context.summary(user_id, x) for x in CODES} if _has_farm(result["sources"]) else {}
     table("chat").put_item(Item={
         **farm,
         "user_id": user_id, "message_id": message_id,
@@ -97,7 +98,7 @@ def _recent_turns(user_id: str, conversation_id: str) -> list[tuple[str, str]]:
              dependencies=[Depends(rate_limit("assistant", 20, 60))])
 def ask(body: AskRequest, bg: BackgroundTasks, user: CurrentUser = Depends(get_current_user)):
     farmer = {"district": body.district}
-    lang = agent.detect_language(body.question, body.language if body.language in ("en", "hi") else "en")
+    lang = agent.detect_language(body.question, body.language)
     conversation_id = body.conversation_id or uuid.uuid4().hex
     turns = _recent_turns(user.id, conversation_id) if body.conversation_id else []
     try:
@@ -107,11 +108,11 @@ def ask(body: AskRequest, bg: BackgroundTasks, user: CurrentUser = Depends(get_c
         raise HTTPException(400, str(exc))
     except DailyBudgetExhausted:
         # Zero-cost limit (see Settings.ai_daily_*): resets at 00:00 UTC, 5:30 AM in India.
-        raise HTTPException(503, ERRORS["budget"][lang], headers={"Retry-After": "3600"})
+        raise HTTPException(503, say(ERRORS["budget"], lang), headers={"Retry-After": "3600"})
     except ProviderRateLimited:
-        raise HTTPException(503, ERRORS["busy"][lang], headers={"Retry-After": "60"})
+        raise HTTPException(503, say(ERRORS["busy"], lang), headers={"Retry-After": "60"})
     except ProviderUnavailable:
-        raise HTTPException(503, ERRORS["down"][lang])
+        raise HTTPException(503, say(ERRORS["down"], lang))
     message_id = _new_message_id()
     bg.add_task(_save_history, user.id, message_id, conversation_id, body.question, result)
     return {**result, "conversation_id": conversation_id, "message_id": message_id}
@@ -119,7 +120,7 @@ def ask(body: AskRequest, bg: BackgroundTasks, user: CurrentUser = Depends(get_c
 
 def _translations(item: dict) -> dict:
     """Finished translations of one saved message: {"hi": {question, answer, followUps}}."""
-    return {x: item[f"tr_{x}"] for x in ("en", "hi") if item.get(f"tr_{x}")}
+    return {x: item[f"tr_{x}"] for x in CODES if item.get(f"tr_{x}")}
 
 
 @router.post("/assistant/translate", dependencies=[Depends(rate_limit("translate", 40, 60))])
@@ -136,16 +137,16 @@ def translate_message(body: TranslateRequest, user: CurrentUser = Depends(get_cu
     try:
         q, a, *f = translate.translate([item["question"], rest, *follow_ups], lang)
     except translate.TranslationRejected:
-        raise HTTPException(422, {"en": "This could not be translated safely, so the original is shown.",
-                                  "hi": "इसका अनुवाद भरोसेमंद नहीं था, इसलिए मूल जवाब दिखाया गया है।"}[lang])
+        raise HTTPException(422, say({"en": "This could not be translated safely, so the original is shown.",
+                                  "hi": "इसका अनुवाद भरोसेमंद नहीं था, इसलिए मूल जवाब दिखाया गया है।"}, lang))
     except DailyBudgetExhausted:
-        raise HTTPException(503, ERRORS["budget"][lang], headers={"Retry-After": "3600"})
+        raise HTTPException(503, say(ERRORS["budget"], lang), headers={"Retry-After": "3600"})
     except ProviderRateLimited:
-        raise HTTPException(503, ERRORS["busy"][lang], headers={"Retry-After": "60"})
+        raise HTTPException(503, say(ERRORS["busy"], lang), headers={"Retry-After": "60"})
     except ProviderUnavailable:
-        raise HTTPException(503, ERRORS["down"][lang])
+        raise HTTPException(503, say(ERRORS["down"], lang))
     if records:
-        # Chats saved before both languages were kept show their records as they were written.
+        # Chats saved before every language was kept show their records as they were written.
         a = (item.get(f"farm_{lang}") or records) + mark + (f"\n\n{a}" if a else "")
     done = {"question": q, "answer": a, "followUps": f}
     with contextlib.suppress(ClientError):  # the chat was deleted meanwhile: do not bring it back

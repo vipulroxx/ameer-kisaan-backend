@@ -14,6 +14,7 @@ from datetime import date, datetime, timedelta, timezone
 from boto3.dynamodb.conditions import Key
 
 from app.ai import guardrails
+from app.ai.languages import say
 from app.db.dynamo import table
 from app.services import crop_calendar as cal
 
@@ -21,7 +22,7 @@ log = logging.getLogger("farm_context")
 
 # Questions about the farmer's own records ("my crops", "मेरा भंडार", "how much rice do I have").
 PERSONAL = re.compile(
-    r"\b(my|mine|our|i have|do i|did i|should i|me)\b|मेरा|मेरी|मेरे|मुझे|हमारा|हमारी|हमारे|मैंने|"
+    r"\b(my|mine|our|i have|do i|did i|should i|me)\b|আমার|আমাকে|আমাদের|মজুত|मेरा|मेरी|मेरे|मुझे|हमारा|हमारी|हमारे|मैंने|"
     r"\b(stock|inventory|store[d]?|report(s|ed)?|complaint|harvest|kat[aā]i)\b|भंडार|स्टॉक|शिकायत|कटाई|रिपोर्ट",
     re.I)
 MAX_CYCLES, MAX_ITEMS, MAX_REPORTS = 8, 12, 5
@@ -50,16 +51,40 @@ HI = {
 MONTHS_HI = ("जनवरी", "फ़रवरी", "मार्च", "अप्रैल", "मई", "जून", "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर")
 
 
+BN = {
+    "produce": "ফসল", "seed": "বীজ", "fertiliser": "সার", "pesticide": "কীটনাশক", "equipment": "সরঞ্জাম", "other": "অন্যান্য",
+    "kg": "কেজি", "quintal": "কুইন্টাল", "tonne": "টন", "litre": "লিটার", "piece": "পিস", "packet": "প্যাকেট",
+    "open": "খোলা", "in_review": "দেখা হচ্ছে", "resolved": "সমাধান হয়েছে", "rejected": "বন্ধ",
+    "low": "কম", "medium": "মাঝারি", "high": "বেশি", "critical": "খুব গুরুতর",
+    "pest": "পোকা", "disease": "ফসলের রোগ", "weather": "আবহাওয়া", "soil_climate": "মাটি", "tools": "যন্ত্রপাতি", "transport": "পরিবহণ",
+    "economic": "টাকা ও দাম", "local_people": "স্থানীয় মানুষ", "biohazard": "রাসায়নিক", "bribery": "ঘুষ",
+    "natural_calamity": "প্রাকৃতিক দুর্যোগ", "wildfire": "আগুন", "forest": "জঙ্গল",
+}
+MONTHS_BN = ("জানুয়ারি", "ফেব্রুয়ারি", "মার্চ", "এপ্রিল", "মে", "জুন", "জুলাই", "আগস্ট", "সেপ্টেম্বর", "অক্টোবর", "নভেম্বর", "ডিসেম্বর")
+WORDS, MONTHS = {"hi": HI, "bn": BN}, {"hi": MONTHS_HI, "bn": MONTHS_BN}
+LINES = {
+    "crop": {"en": "- {name}: {acres} acre, sown {sown}, day {age}", "hi": "- {name}: {acres} एकड़, बुवाई {sown}, आज {age}वाँ दिन"},
+    "next": {"en": "next stage", "hi": "अगली अवस्था"},
+    "harvest": {"en": "harvest usually", "hi": "कटाई"},
+    "late": {"en": "needs attention", "hi": "ध्यान दें"},
+    "total": {"en": "- {n} items, total value about ₹{value:,.0f}", "hi": "- कुल {n} चीज़ें, कीमत लगभग ₹{value:,.0f}"},
+    "officer": {"en": "officer", "hi": "अधिकारी"},
+    "crops": {"en": "Your crops", "hi": "खेत में फसलें"},
+    "stock": {"en": "Your stock", "hi": "आपका भंडार"},
+    "reports": {"en": "Your problem reports", "hi": "आपकी शिकायतें"},
+}
+
+
 def _word(key: str, lang: str) -> str:
-    return HI.get(key, key) if lang == "hi" else str(key).replace("_", " ")
+    return WORDS[lang].get(key, key) if lang in WORDS else str(key).replace("_", " ")
 
 
 def _day(d: date, lang: str) -> str:
-    return f"{d.day} {MONTHS_HI[d.month - 1]} {d.year}" if lang == "hi" else f"{d:%d %b %Y}"
+    return f"{d.day} {MONTHS[lang][d.month - 1]} {d.year}" if lang in MONTHS else f"{d:%d %b %Y}"
 
 
 def _crops(user_id: str, today: date, lang: str) -> list[str]:
-    lines, hi = [], lang == "hi"
+    lines = []
     items = sorted(_query("crops", user_id), key=lambda i: i["created_at"], reverse=True)[:MAX_CYCLES]
     for it in items:
         try:
@@ -74,16 +99,15 @@ def _crops(user_id: str, today: date, lang: str) -> list[str]:
         def window(start, end, sown=sown):
             return f"{_day(sown + timedelta(days=start), lang)} – {_day(sown + timedelta(days=end), lang)}"
 
-        name = crop[lang] + (f" ({_clean(it['variety'])})" if it.get("variety") else "")
+        name = say(crop, lang) + (f" ({_clean(it['variety'])})" if it.get("variety") else "")
         acres, age = f"{float(it['area_acres']):g}", (today - sown).days
-        line = (f"- {name}: {acres} एकड़, बुवाई {_day(sown, lang)}, आज {age}वाँ दिन" if hi
-                else f"- {name}: {acres} acre, sown {_day(sown, lang)}, day {age}")
+        line = say(LINES["crop"], lang).format(name=name, acres=acres, sown=_day(sown, lang), age=age)
         if nxt:
-            line += f"; {'अगली अवस्था' if hi else 'next stage'}: {nxt['name'][lang]}, {window(nxt['start'], nxt['end'])}"
-        line += f"; {'कटाई' if hi else 'harvest usually'} {window(harvest.start, harvest.end)}"
-        late = [r["name"][lang] for r in a["stages"] if r["status"] in ("overdue", "needs_photo_check")]
+            line += f"; {say(LINES['next'], lang)}: {say(nxt['name'], lang)}, {window(nxt['start'], nxt['end'])}"
+        line += f"; {say(LINES['harvest'], lang)} {window(harvest.start, harvest.end)}"
+        late = [say(r["name"], lang) for r in a["stages"] if r["status"] in ("overdue", "needs_photo_check")]
         if late:
-            line += f"; {'ध्यान दें' if hi else 'needs attention'}: {', '.join(late)}"
+            line += f"; {say(LINES['late'], lang)}: {', '.join(late)}"
         lines.append(line)
     return lines
 
@@ -98,8 +122,7 @@ def _inventory(user_id: str, lang: str) -> list[str]:
         q, p = float(it["quantity"]), float(it["price"])
         totals[it.get("category", "produce")][it.get("unit", "kg")] += q
         value += q * p
-    lines = [f"- कुल {len(items)} चीज़ें, कीमत लगभग ₹{value:,.0f}" if lang == "hi"
-             else f"- {len(items)} items, total value about Rs {value:,.0f}"]
+    lines = [say(LINES["total"], lang).format(n=len(items), value=value)]
     for cat, units in sorted(totals.items()):
         lines.append(f"- {_word(cat, lang)}: " + ", ".join(f"{q:g} {_word(u, lang)}" for u, q in units.items()))
     for it in sorted(items, key=lambda i: i["updated_at"], reverse=True)[:MAX_ITEMS]:
@@ -113,7 +136,7 @@ def _reports(user_id: str, lang: str) -> list[str]:
     items = sorted(_query("reports", user_id), key=lambda r: r.get("created_at", ""), reverse=True)
     lines = []
     for r in items[:MAX_REPORTS]:
-        note = f"; {'अधिकारी' if lang == 'hi' else 'officer'}: {_clean(r['admin_note'], 120)}" if r.get("admin_note") else ""
+        note = f"; {say(LINES['officer'], lang)}: {_clean(r['admin_note'], 120)}" if r.get("admin_note") else ""
         lines.append(f"- {_clean(r['crop'])}, {_word(r['category'], lang)}, {_word(r['severity'], lang)}: "
                      f"{_word(r['status'], lang)} ({str(r.get('created_at', ''))[:10]}){note}")
     return lines
@@ -122,12 +145,11 @@ def _reports(user_id: str, lang: str) -> list[str]:
 def summary(user_id: str, language: str = "en", today: date | None = None) -> str:
     """The farmer's records, ready to show them, or "" when there is nothing (or it cannot be read)."""
     today = today or (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).date()  # India time
-    hi = language == "hi"
     try:
         parts = []
-        for title, rows in (("खेत में फसलें" if hi else "Your crops", _crops(user_id, today, language)),
-                            ("आपका भंडार" if hi else "Your stock", _inventory(user_id, language)),
-                            ("आपकी शिकायतें" if hi else "Your problem reports", _reports(user_id, language))):
+        for title, rows in ((say(LINES["crops"], language), _crops(user_id, today, language)),
+                            (say(LINES["stock"], language), _inventory(user_id, language)),
+                            (say(LINES["reports"], language), _reports(user_id, language))):
             if rows:
                 parts += [f"**{title}**", *rows]
         return "\n".join(parts)[:2500]
@@ -136,10 +158,10 @@ def summary(user_id: str, language: str = "en", today: date | None = None) -> st
         return ""
 
 
-_LOOKUP = re.compile(r"\b(how much|how many|what|which|show|list|status|total)\b|कितन|दिखा|बता|क्या है|स्थिति", re.I)
-_RECORD = re.compile(r"\b(stock|inventory|reports?|complaints?)\b|भंडार|स्टॉक|शिकायत|रिपोर्ट", re.I)
+_LOOKUP = re.compile(r"\b(how much|how many|what|which|show|list|status|total)\b|कितन|दिखा|बता|क्या है|स्थिति|কত|দেখা|বলো|বলুন|কী আছে|অবস্থা", re.I)
+_RECORD = re.compile(r"\b(stock|inventory|reports?|complaints?)\b|भंडार|स्टॉक|शिकायत|रिपोर्ट|মজুত|ভাণ্ডার|অভিযোগ|রিপোর্ট", re.I)
 _NEEDS_AI = re.compile(r"\b(add|save|record|put|how (do|to|can|should)|should|control|treat|protect|sell|price)\b"
-                       r"|जोड़|दर्ज|लिख|डाल|कैसे|चाहिए|बेच|बचा|दवा", re.I)
+                       r"|जोड़|दर्ज|लिख|डाल|कैसे|चाहिए|बेच|बचा|दवा|যোগ|লিখ|কীভাবে|কিভাবে|উচিত|বেচ|বিক্রি|বাঁচা|ওষুধ|দাম", re.I)
 
 
 def is_lookup(question: str) -> bool:

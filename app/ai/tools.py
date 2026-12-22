@@ -19,6 +19,7 @@ import re
 
 import httpx
 
+from app.ai.languages import CODES
 from app.core.config import get_settings
 
 log = logging.getLogger(__name__)
@@ -45,6 +46,12 @@ DISTRICT_ALIASES = {
     "गिरिडीह": "Giridih", "गोड्डा": "Godda", "जामताड़ा": "Jamtara", "खूंटी": "Khunti", "कोडरमा": "Koderma",
     "लातेहार": "Latehar", "लोहरदगा": "Lohardaga", "पाकुड़": "Pakur", "रामगढ़": "Ramgarh", "साहिबगंज": "Sahibganj",
     "सिमडेगा": "Simdega", "जमशेदपुर": "East Singhbhum", "चाईबासा": "West Singhbhum",
+    "রাঁচি": "Ranchi", "রাঁচী": "Ranchi", "ধানবাদ": "Dhanbad", "বোকারো": "Bokaro", "হাজারিবাগ": "Hazaribagh", "হাজারীবাগ": "Hazaribagh",
+    "দুমকা": "Dumka", "দেওঘর": "Deoghar", "গুমলা": "Gumla", "পালামৌ": "Palamu", "পালামু": "Palamu", "গড়ওয়া": "Garhwa",
+    "চাতরা": "Chatra", "গিরিডি": "Giridih", "গোড্ডা": "Godda", "জামতাড়া": "Jamtara", "খুঁটি": "Khunti", "কোডার্মা": "Koderma",
+    "লাতেহার": "Latehar", "লোহারদাগা": "Lohardaga", "পাকুড়": "Pakur", "রামগড়": "Ramgarh", "সাহেবগঞ্জ": "Sahibganj",
+    "সাহিবগঞ্জ": "Sahibganj", "সরাইকেলা": "Seraikela Kharsawan", "সিমডেগা": "Simdega", "জামশেদপুর": "East Singhbhum",
+    "পূর্ব সিংভূম": "East Singhbhum", "চাইবাসা": "West Singhbhum", "পশ্চিম সিংভূম": "West Singhbhum",
 }
 
 TOOL_SPECS = [
@@ -55,7 +62,7 @@ TOOL_SPECS = [
                        "information. Use short keyword queries.",
         "parameters": {"type": "object", "properties": {
             "query": {"type": "string", "description": "Search words, max 12 words"},
-            "language": {"type": "string", "enum": ["en", "hi"]}}, "required": ["query"]}}},
+            "language": {"type": "string", "enum": list(CODES)}}, "required": ["query"]}}},
     {"type": "function", "function": {
         "name": "get_weather",
         "description": "Current weather and 5-day forecast (rain, temperature, humidity, wind) for a Jharkhand "
@@ -100,7 +107,7 @@ def _clip(text: str) -> str:
 
 
 def wikipedia(query: str, language: str = "en", limit: int = 2) -> list[dict]:
-    data = _get(f"https://{'hi' if language == 'hi' else 'en'}.wikipedia.org/w/api.php", {
+    data = _get(f"https://{language if language in CODES else 'en'}.wikipedia.org/w/api.php", {
         "action": "query", "format": "json", "generator": "search", "gsrsearch": query[:120], "gsrlimit": limit,
         "prop": "extracts|info", "exintro": 1, "explaintext": 1, "exlimit": limit, "inprop": "url",
     })
@@ -133,7 +140,7 @@ def search_web(query: str, language: str = "en") -> list[dict]:
             log.warning("web search failed: %s", type(exc).__name__)
     try:
         out += wikipedia(query, language)
-        if language == "hi" and not out:
+        if language != "en" and not out:
             out += wikipedia(query, "en")
     except Exception as exc:
         log.warning("wikipedia search failed: %s", type(exc).__name__)
@@ -142,9 +149,10 @@ def search_web(query: str, language: str = "en") -> list[dict]:
 
 WEATHER_WORDS = re.compile(
     r"\b(weather|rain\w*|forecast|temperature|humid\w*|wind|storm|frost|hail|heat ?wave|monsoon)\b"
-    r"|मौसम|बारिश|बरसात|वर्षा|तापमान|पाला|ओला|आंधी|तूफ़ान|तूफान|गर्मी|ठंड|हवा", re.I)
+    r"|मौसम|बारिश|बरसात|वर्षा|तापमान|पाला|ओला|आंधी|तूफ़ान|तूफान|गर्मी|ठंड|हवा|আবহাওয়া|বৃষ্টি|বর্ষা|তাপমাত্রা|কুয়াশা|শিলা|ঝড়|গরম|ঠান্ডা|বাতাস", re.I)
 _PLACE_EN = re.compile(r"\b(?:in|at|for|of|near)\s+([A-Za-z][A-Za-z .'-]{1,40}?)(?:[?.!,]|\s+(?:today|tomorrow|this|next|now)\b|$)", re.I)
 _PLACE_HI = re.compile(r"([ऀ-ॿ]{2,20})\s+(?:में|का|की|के)\s")
+_PLACE_BN = re.compile(r"([ঀ-৿]{3,20}?)(?:য়|তে|ে)\s+(?:আজ|কাল|আগামী|এই সপ্তাহে|বৃষ্টি|আবহাওয়া|কেমন|কি\s)")
 
 
 def is_weather_question(text: str) -> bool:
@@ -156,7 +164,7 @@ def find_place(text: str) -> str | None:
     district = find_district(text)
     if district:
         return district
-    m = _PLACE_EN.search(text) or _PLACE_HI.search(text + " ")
+    m = _PLACE_EN.search(text) or _PLACE_HI.search(text + " ") or _PLACE_BN.search(text + " ")
     if not m:
         return None
     place = m.group(1).strip()
@@ -171,6 +179,7 @@ CITY_RENAMES = {
     "cochin": "Kochi", "calicut": "Kozhikode", "pondicherry": "Puducherry", "belgaum": "Belagavi",
     "hubli": "Hubballi", "vizag": "Visakhapatnam", "delhi": "New Delhi",
     "पटना": "Patna", "दिल्ली": "New Delhi", "कोलकाता": "Kolkata", "मुंबई": "Mumbai", "बेंगलुरु": "Bengaluru",
+    "কলকাতা": "Kolkata", "পাটনা": "Patna", "দিল্লি": "New Delhi", "মুম্বাই": "Mumbai", "ঢাকা": "Dhaka",
 }
 
 
