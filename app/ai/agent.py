@@ -39,9 +39,8 @@ Rules:
 6. Use get_weather for questions about rain, spraying or irrigation timing when a place is known. When a
    forecast is given, state the numbers (temperature, rain, chance of rain) and what they mean for farm work.
 7. {language_rule}
-8. A <source> titled "Your records in Ameer Kisaan" is this farmer's own crops, stock and problem reports from the
-   app. Use it for questions about their farm (what is due, when to harvest, how much stock, report status); work
-   out totals and days from it, and connect it with the other sources (e.g. weather for a crop that is due).
+8. You cannot see this farmer's own crops, stock or problem reports. The app shows those next to your answer, so
+   for questions about their farm give the general advice from the sources and do not ask for or guess their records.
 9. Sources titled "Kisaan Chaupal post" are what other farmers wrote in the app's community: say "farmers in
    Chaupal say …", treat it as experience, not checked advice, and never name anyone.
 {action_rule}
@@ -152,19 +151,33 @@ def detect_language(question: str, requested: str) -> str:
 
 
 def _source_block(n: int, s: dict) -> str:
-    title = re.sub(r'["<>]', "", s["title"])[:120]
-    text = re.sub(r"</?(source|question|system)[^>]*>", "", s["text"], flags=re.I)
+    title = guardrails.as_data(s["title"].replace('"', ""))[:120]
+    text = guardrails.as_data(s["text"])
     return f'<source id="{n}" title="{title}">\n{text}\n</source>'
 
 
+# Text strangers can write. Our guides and the weather numbers are not in this list.
+UNTRUSTED_KINDS = {"web", "community"}
+
+
 class _Run:
-    def __init__(self, language: str):
+    """`private` is set for questions about the farmer's own farm and when the prompt holds earlier chat. From then on the model
+    may still ask for a tool, but every word sent outside the app is the farmer's own (`question`)."""
+
+    def __init__(self, language: str, question: str = "", private: bool = False):
         self.language = language
+        self.question = question
+        self.private = private
         self.sources: list[dict] = []
         self.steps: list[dict] = []
         self.done: set[tuple[str, str]] = set()  # (tool, query) already run: never call twice
 
     def add(self, found: list[dict]) -> str:
+        safe = [s for s in found if s["kind"] not in UNTRUSTED_KINDS
+                or not guardrails.looks_like_injection(f"{s['title']}\n{s['text']}")]
+        if len(safe) < len(found):
+            log.warning("dropped %d source(s) that contain instructions to the model", len(found) - len(safe))
+        found = safe
         if not found:
             return "No results."
         blocks = []
@@ -185,7 +198,17 @@ class _Run:
         return [{"title": h.title, "text": h.chunk_text, "document": h.doc, "kind": "guide",
                  "score": round(1 - h.distance, 3)} for h in hits]
 
-    def call(self, name: str, raw_args: str) -> str:
+    def _outbound(self, name: str, args: dict, query: str) -> tuple[dict, str]:
+        """In a private prompt, replace what the model wanted to send to an outside service."""
+        if name == "search_web":
+            return {**args, "language": self.language}, self.question[:200]
+        place = str(args.get("district") or args.get("place") or "").strip()
+        known = tools.find_district(place) or tools.CITY_RENAMES.get(place.lower())
+        if not known and place and re.search(rf"(?<!\w){re.escape(place.lower())}(?!\w)", self.question.lower()):
+            known = place  # a town the farmer named
+        return {"district": known or ""}, query
+
+    def call(self, name: str, raw_args: str, from_model: bool = False) -> str:
         try:
             args = json.loads(raw_args or "{}")
             if not isinstance(args, dict):
@@ -193,13 +216,15 @@ class _Run:
         except json.JSONDecodeError:
             args = {}
         query = guardrails.redact_pii(str(args.get("query", "")))[0][:200]
+        if from_model and self.private and name in ("search_web", "get_weather"):
+            args, query = self._outbound(name, args, query)
         key = (name, (query or str(args.get("district") or args.get("place") or "")).strip().lower())
         if key in self.done:
             return "Already looked this up; the results are in the sources above."
         self.done.add(key)
         if name == "search_web" and query:
             found = tools.search_web(query, args.get("language") or self.language)
-        elif name == "get_weather":
+        elif name == "get_weather" and (args.get("district") or args.get("place")):
             query = str(args.get("district") or args.get("place") or "")[:40]
             found = tools.get_weather(query)
         elif name == "search_community" and query:
@@ -224,13 +249,17 @@ class _Run:
 FARM_TITLE = "Your records in Ameer Kisaan"
 
 
-def _gather(run: _Run, question: str, district: str | None, farm: str = "") -> str:
-    """The farmer's own records (for questions about their farm), the guides, then the tools any
-    sensible agent would call for this question."""
-    personal = bool(farm) and farm_context.is_personal(question)
-    if personal:
-        run.add([{"title": FARM_TITLE, "text": farm, "document": "my-farm", "kind": "farm", "score": 1.0}])
-        run.steps.append({"tool": "farm", "query": "", "results": 1})
+def _with_records(result: dict, farm: str) -> dict:
+    """Put the farmer's own records in front of a finished answer. This runs after the model, never before."""
+    n = len(result["sources"]) + 1
+    answer = f"{farm} [{n}]" + (f"\n\n{result['answer']}" if result["grounded"] else "")
+    return {**result, "answer": answer, "grounded": True,
+            "sources": [*result["sources"], {"title": FARM_TITLE, "document": "my-farm", "score": 1.0, "url": None, "kind": "farm"}],
+            "steps": [{"tool": "farm", "query": "", "results": 1}, *result["steps"]]}
+
+
+def _gather(run: _Run, question: str, district: str | None, personal: bool = False) -> str:
+    """The guides, then the tools any sensible agent would call for this question."""
     guide_hits = run.guides(question)
     run.steps.append({"tool": "guides", "query": question[:200], "results": len(guide_hits)})
     if guide_hits:
@@ -261,8 +290,8 @@ def _history_messages(history: list[tuple[str, str]] | None) -> list[dict]:
     cleaned of prompt tags and PII again and shortened, so old turns can't steer the rules."""
     msgs = []
     for q, a in (history or [])[-HISTORY_TURNS:]:
-        q = _PROMPT_TAGS.sub("", guardrails.redact_pii(str(q))[0])[:300]
-        a = _CITATION.sub("", _PROMPT_TAGS.sub("", guardrails.redact_pii(str(a))[0]))[:HISTORY_ANSWER_CHARS]
+        q = guardrails.as_data(_PROMPT_TAGS.sub("", guardrails.redact_pii(str(q))[0]))[:300]
+        a = guardrails.as_data(_CITATION.sub("", _PROMPT_TAGS.sub("", guardrails.redact_pii(str(a))[0])))[:HISTORY_ANSWER_CHARS]
         if q and a:
             msgs += [{"role": "user", "content": q}, {"role": "assistant", "content": a}]
     return msgs
@@ -277,26 +306,40 @@ def _search_query(question: str, history: list[tuple[str, str]] | None) -> str:
 
 def answer(question: str, language: str = "en", farmer: dict | None = None,
            history: list[tuple[str, str]] | None = None, farm: str = "") -> dict:
-    s = get_settings()
+    """`farm` (the farmer's own records) is only ever added to the finished reply: _ask_model, the only
+    function that talks to AI providers and search, is not given it."""
     question = guardrails.check_input(question)
     language = detect_language(question, language)
     safe_q, _ = guardrails.redact_pii(question)
-    run = _Run(language)
+    if not (farm and farm_context.is_personal(safe_q)):
+        return _ask_model(safe_q, language, farmer, history)
+    nothing = {"answer": "", "sources": [], "grounded": False, "steps": [], "follow_ups": default_follow_ups(safe_q, language)}
+    if farm_context.is_lookup(safe_q):
+        return _with_records(nothing, farm)
+    try:
+        return _with_records(_ask_model(safe_q, language, farmer, history, personal=True), farm)
+    except ProviderUnavailable as exc:  # busy, down or out of free requests: the records still help
+        log.warning("AI provider unavailable (%s); answering with the farmer's records only", type(exc).__name__)
+        return _with_records(nothing, farm)
+
+
+def _ask_model(safe_q: str, language: str, farmer: dict | None, history: list[tuple[str, str]] | None,
+               personal: bool = False) -> dict:
+    s = get_settings()
+    run = _Run(language, safe_q, private=bool(history) or personal)
 
     search_q = _search_query(safe_q, history)
     district = tools.find_district(search_q) or (farmer or {}).get("district")
-    context = _gather(run, search_q, district, farm)
+    context = _gather(run, search_q, district, personal)
     if not run.sources:
         # Guides, web and weather all came back empty: no model call, so nothing can be invented.
         return {"answer": NOT_FOUND[language], "sources": [], "grounded": False, "steps": run.steps}
     farmer_bits = []
-    if farmer and farmer.get("crops"):
-        farmer_bits.append("grows " + ", ".join(farmer["crops"][:8]))
     if district:
         farmer_bits.append(f"is in {district} district")
     system = SYSTEM_PROMPT.format(language_rule=LANGUAGE_RULES[language], action_rule=actions.prompt_rule(),
                                   farmer=f"The farmer {' and '.join(farmer_bits)}." if farmer_bits else "")
-    ask = f"{context}\n\n<question>\n{safe_q}\n</question>\n\n{LANGUAGE_REMINDER[language]}"
+    ask = f"{context}\n\n<question>\n{guardrails.as_data(safe_q)}\n</question>\n\n{LANGUAGE_REMINDER[language]}"
     messages = [{"role": "system", "content": system}, *_history_messages(history), {"role": "user", "content": ask}]
 
     llm = get_llm()
@@ -314,7 +357,7 @@ def answer(question: str, language: str = "en", farmer: dict | None = None,
                     {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": c["arguments"]}}
                     for c in calls]})
                 for c in calls[:3]:
-                    messages.append({"role": "tool", "tool_call_id": c["id"], "content": run.call(c["name"], c["arguments"])})
+                    messages.append({"role": "tool", "tool_call_id": c["id"], "content": run.call(c["name"], c["arguments"], from_model=True)})
                 for c in calls[3:]:
                     messages.append({"role": "tool", "tool_call_id": c["id"], "content": "Skipped: at most 3 tools per step."})
         except ToolsUnsupported:
@@ -323,7 +366,7 @@ def answer(question: str, language: str = "en", farmer: dict | None = None,
             if not run.sources:
                 return {"answer": NOT_FOUND[language], "sources": [], "grounded": False, "steps": run.steps}
             context = "\n".join(_source_block(i, x) for i, x in enumerate(run.sources, 1))
-            ask = f"{context}\n\n<question>\n{safe_q}\n</question>\n\n{LANGUAGE_REMINDER[language]}"
+            ask = f"{context}\n\n<question>\n{guardrails.as_data(safe_q)}\n</question>\n\n{LANGUAGE_REMINDER[language]}"
             plain = [messages[0], *_history_messages(history), {"role": "user", "content": ask}]
             reply = llm.chat_messages(plain, None).get("content") or ""
     except DailyBudgetExhausted:
@@ -346,7 +389,7 @@ def answer(question: str, language: str = "en", farmer: dict | None = None,
         "actions": proposed,
         "schemes": schemes.mentioned(safe_q, reply),
         "sources": [{"title": x["title"], "document": x["document"], "score": x.get("score", 0.0),
-                     "url": x.get("url"), "kind": x["kind"]} for x in run.sources],
+                     "url": guardrails.safe_url(x.get("url")), "kind": x["kind"]} for x in run.sources],
         "grounded": True,
         "steps": run.steps,
     }

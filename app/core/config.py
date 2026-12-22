@@ -116,6 +116,9 @@ class Settings(BaseSettings):
 
     vision_model_path: str = "models/crop_classifier.tflite"
     vision_labels_path: str = "models/crop_classifier.labels.json"
+    # Only these exact files are ever loaded. scripts/train_crop_classifier.py prints new values after training.
+    vision_model_sha256: str = "21c11ae8863804545b4735aec53a6b25f9c1feffdf64d395e0fbca3fef0cbb15"
+    vision_labels_sha256: str = "0c8a32c12348b6c0dd8c9138b51b07bdfd103c994f09d475f660e788617894b7"
 
     @field_validator("cors_origins", mode="before")
     @classmethod
