@@ -18,11 +18,12 @@ import logging
 import re
 
 from app.ai import actions, community, farm_context, guardrails, rag, schemes, tools
+from app.ai.languages import CODES, detect, has_letters, say, words
 from app.ai.providers import DailyBudgetExhausted, ProviderUnavailable, ToolsUnsupported, get_llm
+from app.ai.translate import NAMES
 from app.core.config import get_settings
 
 log = logging.getLogger("agent")
-DEVANAGARI = re.compile(r"[ऀ-ॿ]")
 
 SYSTEM_PROMPT = """You are Kisaan Sahayak, the farming assistant inside the Ameer Kisaan app for farmers in Jharkhand, India.
 You can call tools: search_web (public web / encyclopedia), get_weather (a Jharkhand district's forecast) and
@@ -51,6 +52,8 @@ Rules:
 LANGUAGE_RULES = {
     "en": "Reply in simple English.",
     "hi": "Reply only in simple Hindi (Devanagari script), using words a farmer in Jharkhand uses. Keep numbers and units.",
+    "bn": "Reply only in simple Bengali (Bengali script), using words a farmer in Jharkhand or West Bengal uses. Keep numbers and units; "
+          "write digits as 0-9.",
 }
 # Repeated at the end of the farmer's message: models follow the last instruction best, and
 # earlier turns of the chat may be in another language.
@@ -58,10 +61,11 @@ LANGUAGE_REMINDER = {
     "en": "Answer in simple English.",
     "hi": "जवाब सिर्फ़ आसान हिंदी (देवनागरी) में दें। अंग्रेज़ी वाक्य या दूसरी लिपि (जैसे चीनी अक्षर) न लिखें; "
           "फसल/दवा के नाम और अंक वैसे ही रख सकते हैं।",
+    "bn": "শুধু সহজ বাংলায় (বাংলা লিপিতে) উত্তর দিন। ইংরেজি বা হিন্দি বাক্য লিখবেন না; ফসল/ওষুধের নাম ও সংখ্যা যেমন আছে তেমন রাখতে পারেন।",
 }
-REWRITE_HI = ("Rewrite the farming answer below in simple Hindi (Devanagari script) for a farmer in Jharkhand. Keep every "
-              "number, unit, product name and [n] citation exactly. Keep the FOLLOW-UPS section and translate its "
-              "questions too. Output only the rewritten text.")
+REWRITE = ("Rewrite the farming answer below in {name} for a farmer in Jharkhand. Keep every "
+           "number, unit, product name and [n] citation exactly. Keep the FOLLOW-UPS section and translate its "
+           "questions too. Output only the rewritten text.")
 NOT_FOUND = {
     "en": "I couldn't find this in the Ameer Kisaan guides or on the web. Please contact your local Krishi Vigyan "
           "Kendra or call the Kisan Call Centre on 1800-180-1551 (free).",
@@ -76,19 +80,19 @@ STEP_LABELS = {"search_guides": "guides", "search_web": "web", "get_weather": "w
 
 
 # Scripts that never belong in an answer here (some models drift into Chinese mid-sentence).
-_FOREIGN_SCRIPT = re.compile(r"[\u0400-\u04ff\u0600-\u06ff\u0980-\u0dff\u0e00-\u0e7f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+")
-_LATIN_WORD = re.compile(r"[A-Za-z]{2,}")
-_DEVANAGARI_WORD = re.compile(r"[\u0900-\u097f]{2,}")
-_FOLLOW_UP_HEAD = re.compile(r"^\s*[*#_]*\s*(follow[- ]?ups?|follow[- ]?up questions|आगे के सवाल|अगले सवाल)\s*[*_]*\s*[:：]?\s*[*_]*\s*$",
+_FOREIGN_SCRIPT = re.compile(r"[\u0400-\u04ff\u0600-\u06ff\u0980-\u09ff\u0a00-\u0dff\u0e00-\u0e7f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+")
+_FOLLOW_UP_HEAD = re.compile(r"^\s*[*#_]*\s*(follow[- ]?ups?|follow[- ]?up questions|आगे के सवाल|अगले सवाल|পরের প্রশ্ন|আরও প্রশ্ন)\s*[*_]*\s*[:：]?\s*[*_]*\s*$",
                              re.I | re.M)
 _FOLLOW_UP_LINE = re.compile(r"^\s*(?:[?？•*-]|\d+[.)])\s*(.+?)\s*$")
 
 
-def mostly_english(text: str) -> bool:
-    """True when a reply meant to be Hindi is mostly Latin-script words (crop and product names aside)."""
+def wrong_language(text: str, language: str) -> bool:
+    """True when a reply is mostly in another script than asked for (crop and product names aside)."""
+    if language == "en":
+        return False
     body = re.sub(r"\[\d+\]|\([^)]*\)", " ", text)
-    latin, deva = len(_LATIN_WORD.findall(body)), len(_DEVANAGARI_WORD.findall(body))
-    return latin > 8 and latin > deva
+    own = words(body, language)
+    return any(words(body, c) > max(own, 8) for c in CODES if c != language)
 
 
 def split_follow_ups(reply: str, language: str) -> tuple[str, list[str]]:
@@ -103,7 +107,7 @@ def split_follow_ups(reply: str, language: str) -> tuple[str, list[str]]:
         if not hit:
             continue
         q = _CITATION.sub("", _PROMPT_TAGS.sub("", guardrails.redact_pii(hit.group(1).strip(" *_\"'"))[0])).strip()
-        if len(q) < 6 or len(q) > 140 or (language == "hi" and not DEVANAGARI.search(q)):
+        if len(q) < 6 or len(q) > 140 or (language != "en" and not has_letters(q, language)):
             continue
         out.append(q if q.endswith(("?", "？")) else f"{q}?")
     return answer, out[:3]
@@ -121,33 +125,36 @@ DEFAULT_FOLLOW_UPS = {
              "hi": ["मेरे ज़िले के लिए कौन सी किस्म अच्छी है?", "प्रति एकड़ कितनी खाद डालें?", "कटाई कब करें?"]},
 }
 _TOPIC_WORDS = {
-    "weather": r"weather|rain|spray|irrigat|forecast|मौसम|बारिश|छिड़क|सिंचाई",
-    "pest": r"pest|insect|disease|borer|blight|fung|कीट|रोग|माहू|छेदक|झुलसा|फफूंद",
-    "scheme": r"scheme|yojana|kisan id|farmer id|pm-kisan|loan|kcc|subsidy|योजना|किस्त|ऋण|अनुदान|पहचान",
+    "weather": r"weather|rain|spray|irrigat|forecast|मौसम|बारिश|छिड़क|सिंचाई|আবহাওয়া|বৃষ্টি|স্প্রে|ছিটা|সেচ",
+    "pest": r"pest|insect|disease|borer|blight|fung|कीट|रोग|माहू|छेदक|झुलसा|फफूंद|পোকা|রোগ|ধসা|ঝলসা|ছত্রাক|মাজরা",
+    "scheme": r"scheme|yojana|kisan id|farmer id|pm-kisan|loan|kcc|subsidy|योजना|किस्त|ऋण|अनुदान|पहचान|প্রকল্প|যোজনা|কিস্তি|ঋণ|ভর্তুকি|আইডি",
 }
 
 
 def default_follow_ups(question: str, language: str) -> list[str]:
     topic = next((k for k, pat in _TOPIC_WORDS.items() if re.search(pat, question, re.I)), "crop")
-    return DEFAULT_FOLLOW_UPS[topic][language]
+    return say(DEFAULT_FOLLOW_UPS[topic], language)
+
+
+def _drop_foreign(text: str, language: str) -> str:
+    return _FOREIGN_SCRIPT.sub(lambda m: m.group(0) if language != "en" and has_letters(m.group(0), language) else "", text)
 
 
 def _fix_language(llm, reply: str, language: str) -> str:
-    """Drop stray foreign-script runs; if a Hindi answer came back mostly in English, ask once for a Hindi rewrite."""
-    reply = _FOREIGN_SCRIPT.sub("", reply)
-    if language != "hi" or not mostly_english(reply):
+    """Drop stray foreign-script runs; if the answer came back mostly in another language, ask once for a rewrite."""
+    reply = _drop_foreign(reply, language)
+    if not wrong_language(reply, language):
         return reply
     try:
-        out = llm.chat_messages([{"role": "system", "content": REWRITE_HI}, {"role": "user", "content": reply}], None)
-        fixed = _FOREIGN_SCRIPT.sub("", guardrails.check_output(out.get("content") or "", language))
-        return fixed if DEVANAGARI.search(fixed) and not mostly_english(fixed) else reply
-    except Exception:  # noqa: BLE001 - the English answer is still better than an error
-        log.info("Hindi rewrite failed; keeping the original answer", exc_info=True)
+        out = llm.chat_messages([{"role": "system", "content": REWRITE.format(name=NAMES[language])}, {"role": "user", "content": reply}], None)
+        fixed = _drop_foreign(guardrails.check_output(out.get("content") or "", language), language)
+        return fixed if has_letters(fixed, language) and not wrong_language(fixed, language) else reply
+    except Exception:  # noqa: BLE001 - an answer in another language is still better than an error
+        log.info("rewrite in the farmer's language failed; keeping the original answer", exc_info=True)
         return reply
 
 
-def detect_language(question: str, requested: str) -> str:
-    return "hi" if DEVANAGARI.search(question) else requested
+detect_language = detect
 
 
 def _source_block(n: int, s: dict) -> str:
@@ -243,7 +250,7 @@ class _Run:
             text = src["text"].strip()
             cut = text[:400].rsplit(" ", 1)[0] + "…" if len(text) > 400 else text
             parts.append(f"- **{src['title']}** [{i}]: {cut}")
-        return BUSY_NOTE[self.language] + "\n\n" + "\n".join(parts)
+        return say(BUSY_NOTE, self.language) + "\n\n" + "\n".join(parts)
 
 
 FARM_TITLE = "Your records in Ameer Kisaan"
@@ -333,7 +340,7 @@ def _ask_model(safe_q: str, language: str, farmer: dict | None, history: list[tu
     context = _gather(run, search_q, district, personal)
     if not run.sources:
         # Guides, web and weather all came back empty: no model call, so nothing can be invented.
-        return {"answer": NOT_FOUND[language], "sources": [], "grounded": False, "steps": run.steps}
+        return {"answer": say(NOT_FOUND, language), "sources": [], "grounded": False, "steps": run.steps}
     farmer_bits = []
     if district:
         farmer_bits.append(f"is in {district} district")
@@ -364,7 +371,7 @@ def _ask_model(safe_q: str, language: str, farmer: dict | None, history: list[tu
             # Answer from everything found so far, as one plain request without tools.
             log.info("provider rejected tool calling; answering without tools")
             if not run.sources:
-                return {"answer": NOT_FOUND[language], "sources": [], "grounded": False, "steps": run.steps}
+                return {"answer": say(NOT_FOUND, language), "sources": [], "grounded": False, "steps": run.steps}
             context = "\n".join(_source_block(i, x) for i, x in enumerate(run.sources, 1))
             ask = f"{context}\n\n<question>\n{guardrails.as_data(safe_q)}\n</question>\n\n{LANGUAGE_REMINDER[language]}"
             plain = [messages[0], *_history_messages(history), {"role": "user", "content": ask}]
@@ -378,13 +385,13 @@ def _ask_model(safe_q: str, language: str, farmer: dict | None, history: list[tu
         reply = run.extract()
 
     if not run.sources:
-        return {"answer": NOT_FOUND[language], "sources": [], "grounded": False, "steps": run.steps}
+        return {"answer": say(NOT_FOUND, language), "sources": [], "grounded": False, "steps": run.steps}
     reply = guardrails.check_output(reply or "", language)
     reply = _fix_language(llm, reply, language) if reply else reply
     reply, proposed = actions.split_actions(reply)
     reply, follow_ups = split_follow_ups(reply, language)
     return {
-        "answer": reply or guardrails.UNCLEAR_ANSWER[language],
+        "answer": reply or say(guardrails.UNCLEAR_ANSWER, language),
         "follow_ups": follow_ups or default_follow_ups(safe_q, language),
         "actions": proposed,
         "schemes": schemes.mentioned(safe_q, reply),

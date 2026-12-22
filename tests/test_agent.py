@@ -282,7 +282,7 @@ def test_chats_saved_before_conversations_show_as_earlier(client):
                                  "answer": "Old answer", "grounded": True, "sources": [], "steps": [],
                                  "expires_at": 4102444800})
     convs = client.get("/api/v1/assistant/conversations", headers=h).json()["items"]
-    assert convs == [{"id": "earlier", "title": "Old question", "count": 1, "updatedAt": 0}]
+    assert convs == [{"id": "earlier", "title": "Old question", "count": 1, "titles": {}, "updatedAt": 0}]
     assert client.get("/api/v1/assistant/history?conversation_id=earlier", headers=h).json()["items"][0]["answer"] == "Old answer"
 
 
@@ -304,7 +304,7 @@ def test_ask_always_returns_follow_ups_in_the_right_language(client):
     assert len(en["followUps"]) == 3 and all(q.endswith("?") for q in en["followUps"])
     hi = client.post(ASK, headers=h, json={"question": "धान में कीट लगा है क्या करें?", "language": "hi",
                                            "conversationId": en["conversationId"]}).json()
-    assert all(agent.DEVANAGARI.search(q) for q in hi["followUps"])
+    assert all(agent.has_letters(q, "hi") for q in hi["followUps"])
     saved = client.get("/api/v1/assistant/history", headers=h, params={"conversation_id": en["conversationId"]}).json()
     assert saved["items"][0]["followUps"] == hi["followUps"]
 
@@ -318,7 +318,7 @@ def test_hindi_reply_drift_is_repaired(client, monkeypatch):
 
         def chat_messages(self, messages, tools=None):
             self.calls.append(messages)
-            if messages[0]["content"] == agent.REWRITE_HI:
+            if messages[0]["content"] == agent.REWRITE.format(name=agent.NAMES["hi"]):
                 return {"content": "गेहूँ की बुवाई 10–30 नवंबर में करें [1]।\nFOLLOW-UPS:\n? कितना बीज डालें?", "tool_calls": []}
             return {"content": "Wheat sowing should be done between 10 and 30 November in Jharkhand with irrigation 小麦 [1].",
                     "tool_calls": []}

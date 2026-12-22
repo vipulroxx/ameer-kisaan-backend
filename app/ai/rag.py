@@ -24,6 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from app.ai import guardrails
+from app.ai.languages import say
 from app.ai.providers import Embedder, ProviderRateLimited, ProviderUnavailable, get_embedder, get_llm
 from app.core.config import get_settings
 
@@ -332,12 +333,12 @@ def answer(question: str, language: str = "en") -> dict:
         msg = {"en": "I couldn't find this in the Ameer Kisaan crop guides. Please contact your local Krishi Vigyan Kendra "
                      "or agriculture officer for advice.",
                "hi": "मुझे यह जानकारी अमीर किसान गाइड में नहीं मिली। कृपया अपने नज़दीकी कृषि विज्ञान केंद्र या कृषि अधिकारी से संपर्क करें।"}
-        return {"answer": msg[language], "sources": [], "grounded": False}
+        return {"answer": say(msg, language), "sources": [], "grounded": False}
 
     context = "\n".join(
         f'<source id="{i}" title="{h.title}">\n{h.chunk_text}\n</source>' for i, h in enumerate(hits, 1))
     prompt = f"{context}\n\n<question>\n{safe_q}\n</question>"
-    system = SYSTEM_PROMPT.format(language_rule=LANGUAGE_RULES[language])
+    system = SYSTEM_PROMPT.format(language_rule=LANGUAGE_RULES.get(language, LANGUAGE_RULES["hi"]))
     reply = guardrails.check_output(get_llm().chat(system, prompt), language)
     return {
         "answer": reply,

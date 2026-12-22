@@ -4,6 +4,7 @@ JSON uses camelCase to match the existing React components. Every inbound
 field has explicit length and format limits; unknown fields are rejected.
 """
 import re
+import unicodedata
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Literal
@@ -12,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, mo
 from pydantic.alias_generators import to_camel
 
 from app.ai.guardrails import redact_pii
+from app.ai.languages import Language
 
 SAFE_TEXT = re.compile(r"^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$")  # no control characters
 
@@ -39,13 +41,18 @@ def _clean(v: str | None) -> str | None:
     return v
 
 
+def _name_char(ch: str) -> bool:
+    # Python's \w leaves out vowel signs, so it would refuse "धान". Marks (M) and joiners are letters' parts.
+    return unicodedata.category(ch)[0] in "LMN" or ch in "_ ()'-\u200c\u200d"
+
+
 def _validate_crops(v: list[str] | None) -> list[str] | None:
     if v is None:
         return v
     cleaned = []
     for c in v:
         c = c.strip()
-        if not (1 <= len(c) <= 40) or not re.match(r"^[\w ()'-]+$", c):
+        if not (1 <= len(c) <= 40) or not all(_name_char(ch) for ch in c):
             raise ValueError("invalid crop name")
         cleaned.append(c)
     return list(dict.fromkeys(cleaned))
@@ -99,6 +106,7 @@ class UserOut(ApiModel):
     farm_id: str | None = None
     created_at: str
     disabled: bool = False
+    has_password: bool = True  # False for accounts that sign in with Google
 
 
 class TokenResponse(ApiModel):
@@ -244,7 +252,7 @@ CONVERSATION_ID_PATTERN = r"^([a-f0-9]{32}|earlier)$"  # "earlier": chats saved 
 
 class AskRequest(ApiModel):
     question: str = Field(min_length=2, max_length=1000)
-    language: Literal["en", "hi"] = "en"
+    language: Language = "en"
     district: Literal[tuple(JHARKHAND_DISTRICTS)] | None = None  # type: ignore[valid-type]
     # Continue this conversation; omitted or null starts a new one.
     conversation_id: str | None = Field(None, pattern=CONVERSATION_ID_PATTERN)
@@ -276,6 +284,12 @@ class AskResponse(ApiModel):
     actions: list[dict] = []  # proposals only: the farmer confirms, then the app calls the normal API
     schemes: list[str] = []   # Schemes-screen cards this answer is about
     conversation_id: str | None = None
+    message_id: str | None = None  # for translating this answer later
+
+
+class TranslateRequest(ApiModel):
+    message_id: str = Field(pattern=r"^\d{15}#[a-f0-9]{8}$")
+    language: Language
 
 
 class Prediction(ApiModel):

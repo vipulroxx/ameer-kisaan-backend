@@ -33,6 +33,11 @@ class Settings(BaseSettings):
     # sensitive fields. Aadhaar and PAN are no longer collected. Stored in Secrets Manager in AWS.
     field_encryption_key: str = Field(min_length=40)
 
+    # Continue with Google (app/api/google.py). Free, no billing needed. Unset = the button is hidden.
+    # The first CORS_ORIGINS entry must be the site's own address: Google sends people back there.
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
+
     # --- Web / cookies --------------------------------------------------
     cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:3000"]  # comma-separated in env
     cookie_secure: bool = True
@@ -96,6 +101,8 @@ class Settings(BaseSettings):
     ai_daily_chat_requests: int = 900
     ai_daily_chat_tokens: int = 180_000
     ai_daily_embed_requests: int = 900
+    # Translating saved chats also counts as chat requests; this smaller cap keeps the rest for new questions.
+    ai_daily_translate_requests: int = 200
 
     # Kisaan AI agent tools (app/ai/tools.py). Wikipedia and Open-Meteo are free and need no key.
     # WEB_SEARCH_API_KEY optionally adds Tavily's free plan (1,000 searches/month, no card);

@@ -1,6 +1,7 @@
 """User accounts, login lockout and refresh-token sessions."""
 import contextlib
 import time
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 
@@ -55,7 +56,8 @@ def create_user(data: dict) -> dict:
         "role": "user",  # never taken from the request: admins are promoted explicitly
         "preferred_crops": data.get("preferred_crops") or [],
         "farm_id": data.get("farm_id"),
-        "password_hash": security.hash_password(data["password"]),
+        "password_hash": security.hash_password(data["password"]) if data.get("password") else None,
+        "google_sub": data.get("google_sub"),
         "sessions_valid_after": 0,
         "disabled": False,
         "created_at": _now_iso(),
@@ -94,7 +96,7 @@ def to_public(user: dict) -> dict:
         "phone_number": user.get("phone_number"), "user_type": user.get("user_type", "Farmer"),
         "role": user.get("role", "user"), "preferred_crops": list(user.get("preferred_crops", [])),
         "farm_id": user.get("farm_id"), "created_at": user["created_at"],
-        "disabled": bool(user.get("disabled", False)),
+        "disabled": bool(user.get("disabled", False)), "has_password": bool(user.get("password_hash")),
     }
 
 
@@ -173,7 +175,7 @@ def authenticate(email: str, password: str) -> dict:
         raise AccountLocked("Too many failed attempts. Try again later.")
 
     user = get_user_by_email(email)
-    ok = security.verify_password(password, user["password_hash"] if user else None)
+    ok = security.verify_password(password, user.get("password_hash") if user else None)
     if not ok or user.get("disabled"):
         count = sessions.update_item(
             Key=fail_key,
@@ -190,6 +192,37 @@ def authenticate(email: str, password: str) -> dict:
     if security.needs_rehash(user["password_hash"]):
         table("users").update_item(Key={"pk": user["pk"]}, UpdateExpression="SET password_hash = :h",
                                    ExpressionAttributeValues={":h": security.hash_password(password)})
+    return user
+
+
+# --- Continue with Google -----------------------------------------------------
+
+def _name_from_google(name: str) -> str:
+    # Same characters as the sign-up form; marks (M) keep Hindi vowel signs.
+    kept = "".join(c for c in name if unicodedata.category(c)[0] in "LMN" or c in " .'-_").strip()[:40].strip()
+    return kept if len(kept) >= 3 else "Kisaan"
+
+
+def google_user(sub: str, email: str, name: str) -> dict:
+    """The account for someone Google has just confirmed owns `email`, created on first use.
+
+    Sign-up does not verify emails, so an existing password account may have been made by someone
+    else. Linking therefore drops its password and signs out every device: only the owner stays in.
+    """
+    user = get_user_by_email(email)
+    if not user:
+        try:
+            return create_user({"email": email, "username": _name_from_google(name), "google_sub": sub})
+        except EmailTaken:
+            user = get_user_by_email(email)  # the same person, in another tab
+    if not user or user.get("disabled") or user.get("google_sub", sub) != sub:
+        raise AuthError("This account cannot be used with Google.")
+    if not user.get("google_sub"):
+        table("users").update_item(
+            Key={"pk": user["pk"]},
+            UpdateExpression="SET google_sub = :s, sessions_valid_after = :t REMOVE password_hash",
+            ExpressionAttributeValues={":s": sub, ":t": _now_ms()})
+        user = get_user(user["id"])
     return user
 
 
